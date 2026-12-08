@@ -92,7 +92,9 @@ export function authRoutes(app: Hono, db: Db): void {
   // ── pairing a device to this account ──
   app.post("/admin/pair", async (c) => {
     const code = String((await c.req.parseBody()).code ?? "").replace(/\s/g, "");
-    const mac = /^\d{4,8}$/.test(code) ? claimDevice(db, code, userOf(c).id) : undefined;
+    const valid = /^\d{4,8}$/.test(code);
+    const mac = valid ? claimDevice(db, code, userOf(c).id) : undefined;
+    if (!valid) console.warn(`[pair] admin pair: code "${code}" has invalid format`);
     return c.redirect(mac ? `/devices/${mac}?flash=${encodeURIComponent("绑定成功，给它起个名字吧")}` : `/?flash=${encodeURIComponent("配对码不对，或这块屏已经被绑定")}#pair`);
   });
 

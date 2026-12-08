@@ -21,8 +21,11 @@ export function compatRoutes(db: Db, opts: AppOptions): Hono {
 
   // Registration: firmware calls this when it has no token.
   app.post("/api/device/:mac/token", (c) => {
-    const d = registerDevice(db, c.req.param("mac"), opts.autoApprove ? "active" : "pending");
+    const mac = c.req.param("mac");
+    const existed = !!getDevice(db, mac);
+    const d = registerDevice(db, mac, opts.autoApprove ? "active" : "pending");
     touchDevice(db, d.mac);
+    console.log(`[device] register mac=${d.mac} ${existed ? "(existing)" : "(new)"}`);
     return c.json({ token: d.key });
   });
 
@@ -32,6 +35,7 @@ export function compatRoutes(db: Db, opts: AppOptions): Hono {
     const body = await c.req.json().catch(() => ({}));
     const code = String((body as { pair_code?: unknown }).pair_code ?? "");
     const mac = c.req.param("mac");
+    console.log(`[device] claim-token mac=${mac} code=${code} deviceExists=${!!getDevice(db, mac)}`);
     // keep the code it shows (an empty report must not clear it: it is our pairing code too)
     if (getDevice(db, mac) && /^\d{4,8}$/.test(code)) touchDevice(db, mac, { pair_code: code });
     return c.json({ ok: true, pair_code: code });
@@ -77,7 +81,11 @@ export function compatRoutes(db: Db, opts: AppOptions): Hono {
   app.get("/api/render", async (c) => {
     const q = c.req.query();
     const mac = q.mac ?? "";
-    if (!authorized(mac, c.req.header("X-Device-Token"))) return c.json({ error: "unauthorized" }, 401);
+    if (!authorized(mac, c.req.header("X-Device-Token"))) {
+      const d = getDevice(db, mac);
+      console.warn(`[device] render unauthorized mac=${mac} deviceExists=${!!d} tokenPresent=${!!c.req.header("X-Device-Token")}`);
+      return c.json({ error: "unauthorized" }, 401);
+    }
     const w = int(q.w) ?? 400;
     const h = int(q.h) ?? 300;
     const colors = int(q.colors) ?? 2;

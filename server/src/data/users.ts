@@ -114,8 +114,14 @@ export function pairCode(db: Db, mac: string): string {
 
 /** Binds the unpaired device showing `code` to `userId`; returns its MAC, or undefined. */
 export function claimDevice(db: Db, code: string, userId: number): string | undefined {
-  const d = db.prepare("SELECT mac FROM device WHERE owner_id IS NULL AND pair_code = ?").get(code.trim()) as { mac: string } | undefined;
-  if (!d) return undefined;
+  const trimmed = code.trim();
+  const d = db.prepare("SELECT mac FROM device WHERE owner_id IS NULL AND pair_code = ?").get(trimmed) as { mac: string } | undefined;
+  if (!d) {
+    const all = db.prepare("SELECT mac, pair_code, owner_id, status FROM device").all() as { mac: string; pair_code: string | null; owner_id: number | null; status: string }[];
+    console.warn(`[pair] claim failed: code="${trimmed}" userId=${userId} devices=${JSON.stringify(all)}`);
+    return undefined;
+  }
+  console.log(`[pair] claim ok: code="${trimmed}" userId=${userId} mac=${d.mac}`);
   db.prepare("UPDATE device SET owner_id = ?, pair_code = NULL, settings = NULL, state = NULL WHERE mac = ?").run(userId, d.mac);
   deleteRawSettings(db, `d:${d.mac}:`);
   return d.mac;
