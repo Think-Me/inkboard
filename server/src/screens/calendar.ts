@@ -4,10 +4,10 @@
 //  - solar terms use exact dates (the reference approximates the 2nd term as 1st + 15 days)
 //  - holidays come from all bundled holiday-cn years, not only the configured one
 //  - no Wi-Fi name (the server does not know it); battery shown when the device reports it
-import { isLarge } from "./common.js";
+import { isLarge, drawDeviceInfo } from "./common.js";
 import { Canvas } from "../render/canvas.js";
 import { fillCircle, drawCircle, fillRoundRect, dottedLine } from "../render/gfx.js";
-import { type RefFont, refFonts, height, width, inkBounds, print, centeredX, centeredAt, drawBattery } from "../render/reftext.js";
+import { type RefFont, refFonts, height, width, inkBounds, print, centeredX, centeredAt, drawOwnerBattery } from "../render/reftext.js";
 import { type Panel, Ink } from "../panels.js";
 import {
   WEEKDAY, LUNAR_MONTH, LUNAR_DATE, lunarOf, dayGanZhi, isoWeek, daysInMonth, weekdayOf,
@@ -87,7 +87,7 @@ export function renderCalendar(panel: Panel, ctx: ScreenContext, opts: CalendarO
     print(c, wqy9, ` [${todayLunar.zodiac}]`, gx, y - 14, Ink.Red);
 
     // DrawBattery(gfx, width - 10 - 2, large ? 16 : 6, 20, voltage)
-    if (ctx.batteryV !== undefined) drawBattery(c, W - 12, large ? 16 : 6, ctx.batteryV);
+    if (ctx.batteryV !== undefined) drawOwnerBattery(c, W - 12, large ? 16 : 6, ctx.batteryV);
   }
 
   // ── DrawWeekHeader(gfx, 10, large ? 44 : 32) ──
@@ -281,5 +281,6 @@ export function renderCalendar(panel: Panel, ctx: ScreenContext, opts: CalendarO
         pixels: { color: Ink.White, circle: { cx: todayDisc.cx, cy: todayDisc.cy, r: todayDisc.r - 1 }, exclude: badges } });
     }
   }
+  drawDeviceInfo(c, panel, ctx, H - 10);
   return c;
 }

@@ -4,7 +4,7 @@
 // right takes the next official holiday and a short 一言 sentence.
 import { Canvas } from "../render/canvas.js";
 import { cjkAt } from "../render/typography.js";
-import { refFonts, width, print, centeredX, centeredAt, bigRef, drawBattery, type RefFont } from "../render/reftext.js";
+import { refFonts, width, print, centeredX, centeredAt, bigRef, drawOwnerBattery, type RefFont } from "../render/reftext.js";
 import { drawWeatherIcon } from "../render/weatherIcons.js";
 import { type Panel, Ink } from "../panels.js";
 import { WEEKDAY, LUNAR_MONTH, LUNAR_DATE, lunarOf, festivalOf, holidayOf, nextHoliday } from "../data/calendar.js";
@@ -15,7 +15,7 @@ import type { CalEvent } from "../data/ics.js";
 import { currentDevice } from "../scope.js";
 import type { ScreenContext } from "./testPattern.js";
 import type { Screen } from "./screen.js";
-import { wrapText, ellipsize, drawQuoteMark, isLarge } from "./common.js";
+import { wrapText, ellipsize, drawQuoteMark, isLarge, drawDeviceInfo } from "./common.js";
 import { agendaMode, groupByDay } from "./agenda.js";
 import { todoMode, type TodoGroup } from "./todo.js";
 
@@ -212,7 +212,7 @@ export function renderDashboard(panel: Panel, ctx: ScreenContext): Canvas {
   const box = large ? 16 : 10;
   // battery top right, where the other screens have it (header baseline 36 / 22, common.ts)
   const batteryW = ctx.batteryV !== undefined && !tall ? 66 : 0;
-  if (ctx.batteryV !== undefined) drawBattery(c, W - pad, (large ? 36 : 22) - 10, ctx.batteryV);
+  if (ctx.batteryV !== undefined) drawOwnerBattery(c, W - pad, (large ? 36 : 22) - 10, ctx.batteryV);
   const secs = sections(data, now, font, x1 - x0, large);
   if (!secs.length) {
     const s = "在后台给这块屏留言、添加日程或待办";
@@ -220,6 +220,7 @@ export function renderDashboard(panel: Panel, ctx: ScreenContext): Canvas {
     const ey = tall ? secTop + 60 : Math.round(H / 3);
     lines.forEach((t, i) => print(c, wqy12, t, centeredX(wqy12, t, (x0 + x1) / 2), ey + i * 22, Ink.Black));
     footer(ey + lines.length * 22 + 10);
+    drawDeviceInfo(c, panel, ctx, H - 8);
     return c;
   }
   // lines per section: one each first, then in order up to each section's cap
@@ -257,6 +258,7 @@ export function renderDashboard(panel: Panel, ctx: ScreenContext): Canvas {
     top += gap;
   });
   footer(top);
+  drawDeviceInfo(c, panel, ctx, H - 8);
   return c;
 
   // bottom right, in the room the sections left (from `from` down): the next holiday,

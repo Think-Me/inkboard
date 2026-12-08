@@ -1,9 +1,9 @@
 // Weather screen: current conditions (icon + big 7-segment temperature), next 3 days,
 // and a 24-hour temperature curve with precipitation-probability bars.
 // Small numbers use WenQuanYi (not Helvetica, which is reserved for bold calendar numbers).
-import { isLarge } from "./common.js";
+import { isLarge, drawDeviceInfo } from "./common.js";
 import { Canvas } from "../render/canvas.js";
-import { refFonts, width, print, centeredX, centeredAt, drawBattery, type RefFont } from "../render/reftext.js";
+import { refFonts, width, print, centeredX, centeredAt, drawOwnerBattery, type RefFont } from "../render/reftext.js";
 import { fonts } from "../render/fonts.js";
 import { paintPixel, type Tone } from "../render/dither.js";
 import { draw7Number, size7 } from "../render/sevenseg.js";
@@ -52,7 +52,7 @@ export function renderWeather(panel: Panel, ctx: ScreenContext): Canvas {
 
   // ── Header ──
   const m = large ? 20 : 10;
-  const titleBase = large ? 36 : 22;
+  const titleBase = large ? 32 : 22;
   const city = w?.place.name ?? "天气";
   let tx = print(c, wqy12, city, m, titleBase, Ink.Black);
   if (w) {
@@ -60,10 +60,11 @@ export function renderWeather(panel: Panel, ctx: ScreenContext): Canvas {
     tx = print(c, wqy9, `  更新于 ${pad2(t.getHours())}:${pad2(t.getMinutes())}`, tx, titleBase, Ink.Black);
   }
   const dateStr = `${now.getMonth() + 1}月${now.getDate()}日 星期${WEEKDAY[now.getDay()]}`;
-  const batteryW = ctx.batteryV !== undefined ? 60 : 0;
+  const batteryW = ctx.batteryV !== undefined ? 70 : 0;
   print(c, wqy9, dateStr, W - m - batteryW - width(wqy9, dateStr), titleBase, Ink.Black);
-  if (ctx.batteryV !== undefined) drawBattery(c, W - m, titleBase - 10, ctx.batteryV);
-  const ruleY = titleBase + (large ? 12 : 8);
+  if (ctx.batteryV !== undefined) drawOwnerBattery(c, W - m, titleBase - 10, ctx.batteryV);
+  if (large) drawDeviceInfo(c, panel, ctx, 44);
+  const ruleY = large ? 48 : 30;
   c.rect(m, ruleY, W - m, ruleY + 1, Ink.Black);
 
   if (!w) {

@@ -8,9 +8,9 @@
 // an almanac column: holiday countdown, lunar date with stems/branches, 宜/忌, today's
 // weather and the year's progress. Small panels (4.2") keep the single-column card.
 // Upright, the large card puts the number on top and the almanac column under it.
-import { isLarge } from "./common.js";
+import { isLarge, drawDeviceInfo } from "./common.js";
 import { Canvas } from "../render/canvas.js";
-import { refFonts, width, print, centeredX, centeredAt, drawBattery, type RefFont } from "../render/reftext.js";
+import { refFonts, width, print, centeredX, centeredAt, drawOwnerBattery, type RefFont } from "../render/reftext.js";
 import { draw7Number, size7 } from "../render/sevenseg.js";
 import { fillCircle } from "../render/gfx.js";
 import { drawWeatherIcon } from "../render/weatherIcons.js";
@@ -57,13 +57,15 @@ export function renderDateCard(panel: Panel, ctx: ScreenContext, layoutOut?: Dat
   print(c, wqy12, "日", tx, 36, Ink.Black);
   print(c, wqy9, `星期${WEEKDAY[now.getDay()]}`, padding, 58, Ink.Black);
   print(c, wqy9, (lunar.leap ? "闰" : "") + LUNAR_MONTH[lunar.month] + LUNAR_DATE[lunar.day], padding + 38, 58, Ink.Black);
-  if (ctx.batteryV !== undefined) drawBattery(c, W - padding, 25, ctx.batteryV);
+  if (ctx.batteryV !== undefined) drawOwnerBattery(c, W - padding, 25, ctx.batteryV);
   // the large layout shows the weather in its own block
   if (ctx.weatherLine && !(large && ctx.weather)) print(c, wqy9, ctx.weatherLine, W - padding - width(wqy9, ctx.weatherLine), 58, Ink.Black);
-  c.rect(padding - 10, 68, W - (padding - 10), 69, Ink.Black);
+  // device info line in the header, above the rule
+  drawDeviceInfo(c, panel, ctx, 70);
+  c.rect(padding - 10, 78, W - (padding - 10), 79, Ink.Black);
 
   // ── Body: big 7-segment day of month, festival / holiday line below ──
-  const bodyTop = 69, bodyBottom = H - 68;
+  const bodyTop = 79, bodyBottom = H - 68;
   const hol = holidayOf(y, m, d);
   const festival = festivalOf(y, m, d, lunar);
   const note = [festival, hol === "off" ? "休" : hol === "work" ? "班" : undefined].filter(Boolean).join(" · ");

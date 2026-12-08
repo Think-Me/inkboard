@@ -2,7 +2,7 @@
 // "frame" style: the photo on a white mat with a hairline keyline and a museum-label
 // caption (red marker, title, date); "full" style: edge to edge. Without photos the
 // built-in test chart is shown, so dithering can be judged right away.
-import { isLarge } from "./common.js";
+import { isLarge, drawDeviceInfo } from "./common.js";
 import { Canvas } from "../render/canvas.js";
 import { refFonts, width, print } from "../render/reftext.js";
 import { coverResize, ditherImage, testChart, rotate, crop } from "../render/image.js";
@@ -77,7 +77,7 @@ export function renderPhoto(panel: Panel, ctx: ScreenContext): Canvas {
   const a = photoArea(panel, p.style, p.corner);
   ditherImage(c, prepared(p, a.w, a.h), a.x, a.y, panel, p.edits);
   roundCorners(c, a.x, a.y, a.w, a.h, a.radius);
-  if (p.style === "full") return c;
+  if (p.style === "full") { drawDeviceInfo(c, panel, ctx, H - 8); return c; }
   if (a.keyline) c.frame(a.x - 1, a.y - 1, a.x + a.w + 1, a.y + a.h + 1, Ink.Black); // hairline keyline
 
   // caption: red marker, title (left), date (right)
@@ -93,5 +93,6 @@ export function renderPhoto(panel: Panel, ctx: ScreenContext): Canvas {
   while (title.length > 1 && width(font, title) > maxW) title = title.slice(0, -2) + "…";
   print(c, font, title, left + mark + (large ? 12 : 8), base, Ink.Black);
   if (dateStr) print(c, wqy9, dateStr, right - width(wqy9, dateStr), base, Ink.Black);
+  drawDeviceInfo(c, panel, ctx, H - 8);
   return c;
 }

@@ -170,6 +170,20 @@ export function drawQuoteMark(c: Canvas, x: number, y: number, size: number, ink
   }
 }
 
+/** The device info line "IP · WiFi · domain", or "" when nothing is reported yet. */
+export function deviceInfo(ctx: ScreenContext): string {
+  return [ctx.ip, ctx.wifiName, ctx.serverDomain].filter((s) => s && s.length > 0).join(" · ");
+}
+
+/** Draws the device info line right-aligned at `baseline` (nothing when empty). */
+export function drawDeviceInfo(c: Canvas, panel: Panel, ctx: ScreenContext, baseline: number): void {
+  const info = deviceInfo(ctx);
+  if (!info) return;
+  const { wqy9 } = refFonts();
+  const m = isLarge(panel) ? 20 : 10;
+  print(c, wqy9, info, panel.width - m - width(wqy9, info), baseline, Ink.Black);
+}
+
 /** Centred one-line note (e.g. "请在管理页面设置…") in the free area. */
 export function emptyNote(f: Frame, text: string): void {
   const { wqy12 } = refFonts();

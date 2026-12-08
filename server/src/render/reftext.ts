@@ -115,6 +115,14 @@ export function drawBattery(c: Canvas, x: number, y: number, volts: number): voi
   print(c, wqy9, `${Math.floor(mv / 1000)}.${Math.floor((mv % 1000) / 100)}V`, bx - width(wqy9, "3.2V") - 2, y + 9, Ink.Black);
 }
 
+/** Battery icon with the owner name (fixed) instead of the voltage label. */
+export function drawOwnerBattery(c: Canvas, x: number, y: number, volts: number, name = "廖圣哲"): void {
+  const { wqy9 } = refFonts();
+  const gap = 10;
+  const bx = drawBatteryIcon(c, x, y, volts);
+  print(c, wqy9, name, bx - gap - width(wqy9, name), y + 9, Ink.Black);
+}
+
 /** A large font (see fonts.ts) as a RefFont, so print / width / centring work with it. */
 export function bigRef(family: BigFamily, px: number): RefFont {
   const f = bigFont(family, px);
