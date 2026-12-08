@@ -7,15 +7,15 @@
 #define PIN_EPD_MOSI   6
 #define PIN_EPD_SCK    4
 #define PIN_EPD_CS     7
-#define PIN_EPD_DC     1
-#define PIN_EPD_RST    2
+#define PIN_EPD_DC     2
+#define PIN_EPD_RST    8
 #define PIN_EPD_BUSY   10
 #define PIN_BAT_ADC    0
-#define PIN_CFG_BTN    9
+#define PIN_CFG_BTN    3
 #if defined(BOARD_VARIANT_C3_LED5)
 #define PIN_LED        5   // local board: LED on GPIO5 (envs *_led5)
 #else
-#define PIN_LED        3   // upstream board
+#define PIN_LED        -1  // button on GPIO3, no LED
 #endif
 #define PIN_AI_CHAT_SW -1
 #elif defined(BOARD_PROFILE_ESP32_C3_WROOM02)

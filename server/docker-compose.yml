@@ -1,25 +1,19 @@
 # InkBoard on a NAS / home server:
-#   docker compose up -d --build      first start, and after updating the files
-#   docker compose logs -f            log (Ctrl+C to leave)
-#   docker compose down               stop
-# Then open http://<NAS-IP>:8080 in a browser; screens use the same address.
-# Port 8080 taken on the NAS? Put INKBOARD_PORT=8090 (any free port) in a file named .env
-# next to this one, or run: INKBOARD_PORT=8090 docker compose up -d --build
+#   docker compose up -d        first start (pulls the image from Docker Hub)
+#   docker compose pull         update to the latest image
+#   docker compose logs -f      log (Ctrl+C to leave)
+#   docker compose down         stop
+# Then open http://<NAS-IP>:38080 in a browser; screens use the same address.
+# Port 38080 taken on the NAS? Put INKBOARD_PORT=38081 (any free port) in a file named .env
+# next to this one, or run: INKBOARD_PORT=38081 docker compose up -d
 services:
   inkboard:
-    build:
-      context: .
-      args:
-        # Mainland China: uncomment for faster builds
-        # NODE_IMAGE: docker.m.daocloud.io/library/node:24-slim
-        # NPM_REGISTRY: https://registry.npmmirror.com
-        NPM_REGISTRY: https://registry.npmjs.org
-    image: inkboard:latest
-    pull_policy: build        # build on every `up`, also when started from a NAS web UI
+    image: 717160040/inkboard:latest
+    pull_policy: always        # always pull the latest image from Docker Hub on `up`
     container_name: inkboard
     restart: unless-stopped
     ports:
-      - "${INKBOARD_PORT:-8080}:8080"   # host port (8080 unless INKBOARD_PORT is set) : container port
+      - "${INKBOARD_PORT:-38080}:8080"   # host port (38080 unless INKBOARD_PORT is set) : container port
     volumes:
       - ./data:/data           # the SQLite database, photos and settings -- back up this folder
     environment:
