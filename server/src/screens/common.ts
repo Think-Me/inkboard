@@ -1,7 +1,7 @@
 // Shared pieces for the content screens: a common header (title, date, battery, rule),
 // CJK-aware word wrapping and integer-scaled text for large type.
 import { Canvas } from "../render/canvas.js";
-import { refFonts, width, print, drawBattery, type RefFont } from "../render/reftext.js";
+import { refFonts, width, print, drawBattery, drawBatteryIcon, type RefFont } from "../render/reftext.js";
 import { rasterize, measure } from "../render/bdf.js";
 import { type Panel, Ink } from "../panels.js";
 import { WEEKDAY } from "../data/calendar.js";
@@ -21,9 +21,33 @@ export function screenWithHeader(panel: Panel, ctx: ScreenContext, title: string
   const W = panel.width, H = panel.height, large = isLarge(panel);
   const c = new Canvas(W, H);
   const m = large ? 20 : 10;
-  const base = large ? 36 : 22;
+  // Large panels: the title/date row moves up 4px so the IP/WiFi/domain line fits above
+  // the rule, which keeps its original position (the content area below is unchanged).
+  const base = large ? 32 : 22;
   const x = print(c, wqy12, title, m, base, Ink.Black);
   const now = ctx.now;
+
+  if (large) {
+    const name = "廖圣哲"; // owner name replaces the old voltage label
+    const gap = 10;
+    const nameW = width(wqy9, name);
+    const battery = ctx.batteryV !== undefined;
+    const icon = battery ? 20 : 0;
+    const nameX = W - m - (battery ? gap + icon : 0) - nameW;
+    let date = `${now.getMonth() + 1}月${now.getDate()}日 星期${WEEKDAY[now.getDay()]}`;
+    const room = () => W - m - nameW - (battery ? gap + icon : 0) - width(wqy9, date) - 12 - (x + 10);
+    if (subtitle && room() < width(wqy9, subtitle)) date = `${now.getMonth() + 1}月${now.getDate()}日`;
+    if (subtitle && room() > 12) print(c, wqy9, ellipsize(wqy9, subtitle, room()), x + 10, base, Ink.Black);
+    print(c, wqy9, name, nameX, base, Ink.Black);
+    print(c, wqy9, date, nameX - 12 - width(wqy9, date), base, Ink.Black);
+    if (battery) drawBatteryIcon(c, W - m, base - 10, ctx.batteryV!);
+    const info = [ctx.ip, ctx.wifiName, ctx.serverDomain].filter((s) => s && s.length > 0).join(" · ");
+    if (info) print(c, wqy9, info, W - m - width(wqy9, info), 44, Ink.Black);
+    c.rect(m, 48, W - m, 49, Ink.Black);
+    return { c, W, H, large, m, top: 49 };
+  }
+
+  // Small panels: header unchanged.
   const bw = ctx.batteryV !== undefined ? 60 : 0;
   // narrow (an upright 4.2"): the date without the weekday, the subtitle cut to fit
   let date = `${now.getMonth() + 1}月${now.getDate()}日 星期${WEEKDAY[now.getDay()]}`;
@@ -32,7 +56,7 @@ export function screenWithHeader(panel: Panel, ctx: ScreenContext, title: string
   if (subtitle && room() > 12) print(c, wqy9, ellipsize(wqy9, subtitle, room()), x + 10, base, Ink.Black);
   print(c, wqy9, date, W - m - bw - width(wqy9, date), base, Ink.Black);
   if (ctx.batteryV !== undefined) drawBattery(c, W - m, base - 10, ctx.batteryV);
-  const rule = base + (large ? 12 : 8);
+  const rule = base + 8;
   c.rect(m, rule, W - m, rule + 1, Ink.Black);
   return { c, W, H, large, m, top: rule + 1 };
 }

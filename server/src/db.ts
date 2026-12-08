@@ -28,6 +28,12 @@ export interface Device {
   owner_id: number | null;
   /** Diagonal in inches as the firmware reports it ("5.83"; null: older firmware). */
   inch: string | null;
+  /** Device's LAN IP, as reported by the firmware. */
+  ip: string | null;
+  /** WiFi SSID the device is connected to, as reported by the firmware. */
+  ssid: string | null;
+  /** Server domain the device connects to (scheme and path stripped). */
+  server: string | null;
 }
 
 export type Db = DatabaseSync;
@@ -52,7 +58,10 @@ export function openDb(path: string): Db {
       pair_code  TEXT,
       boot       TEXT,
       fw         TEXT,
-      requests   INTEGER NOT NULL DEFAULT 0
+      requests   INTEGER NOT NULL DEFAULT 0,
+      ip         TEXT,
+      ssid       TEXT,
+      server     TEXT
     );
     CREATE TABLE IF NOT EXISTS telemetry (
       mac       TEXT NOT NULL,
@@ -98,6 +107,10 @@ export function openDb(path: string): Db {
   if (!dcols.includes("owner_id")) db.exec("ALTER TABLE device ADD COLUMN owner_id INTEGER");
   // the panel's diagonal, reported by the firmware (panels of one resolution differ in size)
   if (!dcols.includes("inch")) db.exec("ALTER TABLE device ADD COLUMN inch TEXT");
+  // device IP / WiFi SSID / server domain, reported by the firmware (header display)
+  if (!dcols.includes("ip")) db.exec("ALTER TABLE device ADD COLUMN ip TEXT");
+  if (!dcols.includes("ssid")) db.exec("ALTER TABLE device ADD COLUMN ssid TEXT");
+  if (!dcols.includes("server")) db.exec("ALTER TABLE device ADD COLUMN server TEXT");
   const pcols = (db.prepare("PRAGMA table_info(photo)").all() as { name: string }[]).map((c) => c.name);
   if (!pcols.includes("user_id")) db.exec("ALTER TABLE photo ADD COLUMN user_id INTEGER");
   reseedInheritedStudy(db);
@@ -166,7 +179,7 @@ export function registerDevice(db: Db, mac: string, status: Device["status"] = "
 export function touchDevice(
   db: Db,
   mac: string,
-  fields: Partial<Pick<Device, "panel" | "width" | "height" | "colors" | "battery_v" | "rssi" | "boot" | "fw" | "pair_code" | "inch">> = {},
+  fields: Partial<Pick<Device, "panel" | "width" | "height" | "colors" | "battery_v" | "rssi" | "boot" | "fw" | "pair_code" | "inch" | "ip" | "ssid" | "server">> = {},
   countRequest = false,
 ): void {
   mac = normalizeMac(mac);

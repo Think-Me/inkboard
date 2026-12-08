@@ -44,8 +44,8 @@ export function compatRoutes(db: Db, opts: AppOptions): Hono {
   app.post("/api/device/:mac/heartbeat", async (c) => {
     const mac = c.req.param("mac");
     if (!authorized(mac, c.req.header("X-Device-Token"))) return c.json({ error: "unauthorized" }, 401);
-    const hb = (await c.req.json().catch(() => ({}))) as { battery_voltage?: number; wifi_rssi?: number };
-    touchDevice(db, mac, { battery_v: num(hb.battery_voltage), rssi: num(hb.wifi_rssi) });
+    const hb = (await c.req.json().catch(() => ({}))) as { battery_voltage?: number; wifi_rssi?: number; ip?: string; ssid?: string; server?: string };
+    touchDevice(db, mac, { battery_v: num(hb.battery_voltage), rssi: num(hb.wifi_rssi), ip: hb.ip, ssid: hb.ssid, server: hb.server });
     return c.json({ ok: true });
   });
 

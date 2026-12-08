@@ -42,15 +42,16 @@ async function pick(db: Db, device: Device, now: Date, advance: boolean): Promis
 export async function frameFor(db: Db, device: Device, panel: Panel, now: Date,
                                o: { advance: boolean; prefer2bpp: boolean; ctx?: Partial<ScreenContext> }): Promise<Picked & { frame: Frame }> {
   const owner = deviceOwner(db, device.mac);
+  const ctx = { ...o.ctx, ip: device.ip ?? undefined, wifiName: device.ssid ?? undefined, serverDomain: device.server ?? undefined };
   if (owner === undefined) {
-    const frame = pairingFrame(panel, { ...o.ctx, now, pairCode: pairCode(db, device.mac), noUsers: userCount(db) === 0 }, o.prefer2bpp);
+    const frame = pairingFrame(panel, { ...ctx, now, pairCode: pairCode(db, device.mac), noUsers: userCount(db) === 0 }, o.prefer2bpp);
     return { mode: "pairing", pinned: false, settings: undefined as unknown as DeviceSettings, frame };
   }
   return runAs(owner, async () => {
     now = withTestDate(now, () => getSetting(db, "test_date", "")); // the owner's test date
     const d = getDevice(db, device.mac)!;
     const p = await pick(db, d, now, o.advance);
-    const frame = buildFrame(panel, { ...p.extra, ...o.ctx, now, font: p.settings.font }, o.prefer2bpp, p.mode, p.settings.orientation);
+    const frame = buildFrame(panel, { ...p.extra, ...ctx, now, font: p.settings.font }, o.prefer2bpp, p.mode, p.settings.orientation);
     return { ...p, frame };
   }, device.mac); // the device's own content where it has some
 }

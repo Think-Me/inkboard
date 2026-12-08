@@ -11,6 +11,10 @@ export interface ScreenContext {
   batteryV?: number;
   rssi?: number;
   requestNo?: number;
+  /** Device LAN IP, WiFi SSID and server domain (header display). */
+  ip?: string;
+  wifiName?: string;
+  serverDomain?: string;
   /** Short current-weather summary (e.g. "23℃ 多云") for screens that show one. */
   weatherLine?: string;
   /** Weather data for the weather screen, and a note to show when there is none. */

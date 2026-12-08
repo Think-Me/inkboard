@@ -95,17 +95,24 @@ export function centeredAt(rf: RefFont, s: string, cx: number, cy: number): { x:
  * Battery as in the reference's DrawBattery(gfx, x, y, iw, voltage): "3.9V" text left of a
  * 20x10 icon whose right edge is at x. One decimal only, so ADC jitter does not change the frame.
  */
-export function drawBattery(c: Canvas, x: number, y: number, volts: number): void {
-  const { wqy9 } = refFonts();
+/** Battery icon only (box + nub + fill), without the voltage label. Returns the left edge. */
+export function drawBatteryIcon(c: Canvas, x: number, y: number, volts: number): number {
   const mv = Math.round(volts * 1000);
   const iw = 20;
   const bx = x - iw;
   const level = batteryLevel(mv);
-  print(c, wqy9, `${Math.floor(mv / 1000)}.${Math.floor((mv % 1000) / 100)}V`, bx - width(wqy9, "3.2V") - 2, y + 9, Ink.Black);
   c.rect(bx, y, bx + iw, y + 10, Ink.White);
   c.frame(bx, y, bx + iw, y + 10, Ink.Black);
   c.rect(bx + iw, y + 4, bx + iw + 2, y + 6, Ink.Black);
   c.rect(bx + 2, y + 2, bx + 2 + Math.floor((16 * level) / 100), y + 8, Ink.Black);
+  return bx;
+}
+
+export function drawBattery(c: Canvas, x: number, y: number, volts: number): void {
+  const { wqy9 } = refFonts();
+  const mv = Math.round(volts * 1000);
+  const bx = drawBatteryIcon(c, x, y, volts);
+  print(c, wqy9, `${Math.floor(mv / 1000)}.${Math.floor((mv % 1000) / 100)}V`, bx - width(wqy9, "3.2V") - 2, y + 9, Ink.Black);
 }
 
 /** A large font (see fonts.ts) as a RefFont, so print / width / centring work with it. */

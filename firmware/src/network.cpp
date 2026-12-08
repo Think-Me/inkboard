@@ -393,8 +393,16 @@ bool postHeartbeat(bool force) {
     float v = readBatteryVoltage();
     int rssi = WiFi.RSSI();
     String mac = WiFi.macAddress();
+    String ip = WiFi.localIP().toString();
+    String ssid = WiFi.SSID();
+    String domain = cfgServer;
+    if (domain.startsWith("https://")) domain = domain.substring(8);
+    else if (domain.startsWith("http://")) domain = domain.substring(7);
+    int slash = domain.indexOf('/');
+    if (slash >= 0) domain = domain.substring(0, slash);
     String url = cfgServer + "/api/device/" + mac + "/heartbeat";
-    String body = String("{\"battery_voltage\":") + String(v, 2) + ",\"wifi_rssi\":" + String(rssi) + "}";
+    String body = String("{\"battery_voltage\":") + String(v, 2) + ",\"wifi_rssi\":" + String(rssi) +
+                  ",\"ip\":\"" + ip + "\",\"ssid\":\"" + ssid + "\",\"server\":\"" + domain + "\"}";
     for (int attempt = 0; attempt < 2; attempt++) {
         WiFiClient plainClient;
         WiFiClientSecure secClient;
