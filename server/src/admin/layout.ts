@@ -5,7 +5,7 @@ import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type { User } from "../data/users.js";
 
-export type NavId = "home" | "modes" | "photos" | "messages" | "todo" | "settings" | "";
+export type NavId = "home" | "modes" | "photos" | "messages" | "todo" | "settings" | "gateway" | "";
 type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
 // 24x24 stroke icons
@@ -16,6 +16,7 @@ const ICON: Record<string, string> = {
   messages: '<path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4V6a1 1 0 0 1 1-1z"/><path d="M8 10h8M8 13h5"/>',
   todo: '<rect x="3" y="4" width="5" height="5" rx="1"/><path d="m4.3 6.5 1.2 1.2L7.4 5.5M11 6.5h10M11 15.5h10"/><rect x="3" y="13" width="5" height="5" rx="1"/>',
   settings: '<path d="M4 6h10M18 6h2M4 12h3M11 12h9M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  gateway: '<rect x="3" y="12" width="18" height="8" rx="2"/><path d="M8 12V8a4 4 0 0 1 8 0v4"/><path d="M12 8V5"/>',
   logout: '<path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 16l4-4-4-4M14 12H4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
@@ -28,6 +29,7 @@ const NAV: [NavId, string, string][] = [
   // by how often they are used; the phone tab bar shows the first five
   ["home", "/", "概览"], ["messages", "/messages", "留言"], ["todo", "/todo", "待办"],
   ["photos", "/photos", "相册"], ["modes", "/modes", "布局"], ["settings", "/settings", "设置"],
+  ["gateway", "/gateway", "网关"],
 ];
 
 export const CSS = `

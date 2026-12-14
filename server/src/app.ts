@@ -15,6 +15,7 @@ import { modesRoutes } from "./admin/modesPage.js";
 import { todoRoutes } from "./admin/todoPage.js";
 import { deviceRoutes } from "./admin/devices.js";
 import { libraryRoutes } from "./admin/library.js";
+import { gatewayRoutes } from "./admin/gatewayPage.js";
 import { authMiddleware, authRoutes } from "./admin/auth.js";
 import { type User, listUsers, createUser } from "./data/users.js";
 import { DEFAULT_MODE, getSettings } from "./data/devices.js";
@@ -81,6 +82,7 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
   libraryRoutes(app, db, opts.now);  // 相册, 留言, 设置
   todoRoutes(app, db);               // 待办
   photoEditorRoutes(app, db);        // photo editor
+  gatewayRoutes(app, db);            // 网关（iframe 内嵌 ink-gateway 画布设计器）
 
   return app;
 }
