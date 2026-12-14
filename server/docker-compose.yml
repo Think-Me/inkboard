@@ -18,6 +18,14 @@ services:
       - ./data:/data           # the SQLite database, photos and settings -- back up this folder
     environment:
       - TZ=Asia/Shanghai       # dates, the calendar and the refresh schedule
+      # 网关（Ai-M61 + BLE 价签）通过 MQTT 接入；不设置 MQTT_BROKER 则仅能设计、不下发。
+      # - MQTT_BROKER=tcp://your.mqtt.broker:1883
+      # - MQTT_USERNAME=
+      # - MQTT_PASSWORD=
+      # 天气（Open-Meteo）默认宜昌，可覆盖：
+      # - WEATHER_LAT=30.6918
+      # - WEATHER_LON=111.2860
+      # - WEATHER_CITY=宜昌
     logging:
       driver: json-file
       options:
