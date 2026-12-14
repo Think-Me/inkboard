@@ -12,11 +12,8 @@ __pycache__/
 server/assets/fonts/candidates/big/deng*
 server/assets/fonts/candidates/big/yahei*
 
-# gateway (m61 ink-gateway, separate BL618 firmware + Go server)
+# gateway (m61 ink-gateway, BL618 firmware; the Go server has been merged into server/)
 gateway/build/
-gateway-server/.env
-gateway-server/inktag-server
-gateway-server/__debug_bin*
 
 # firmware
 firmware/.pio/

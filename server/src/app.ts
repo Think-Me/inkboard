@@ -16,6 +16,9 @@ import { todoRoutes } from "./admin/todoPage.js";
 import { deviceRoutes } from "./admin/devices.js";
 import { libraryRoutes } from "./admin/library.js";
 import { gatewayRoutes } from "./admin/gatewayPage.js";
+import { gatewayApiRoutes } from "./gateway/api.js";
+import { initGatewayDb } from "./gateway/db.js";
+import { startGatewayMqtt } from "./gateway/mqtt.js";
 import { authMiddleware, authRoutes } from "./admin/auth.js";
 import { type User, listUsers, createUser } from "./data/users.js";
 import { DEFAULT_MODE, getSettings } from "./data/devices.js";
@@ -43,6 +46,11 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
   // device protocols
   app.route("/", compatRoutes(db, opts));
   app.route("/", v1Routes(db, opts));
+
+  // ink-gateway (Ai-M61 + BLE tags): public device/designer API + MQTT link
+  initGatewayDb(db);
+  gatewayApiRoutes(app, db);
+  startGatewayMqtt(db);
 
   app.get("/healthz", (c) => c.json({ ok: true }));
 
