@@ -54,15 +54,28 @@ export function publishCommand(gwId: string, cmd: Record<string, unknown>): bool
   return true;
 }
 
-/** Streams a 2bpp image to a gateway in img_b / img_c* / img_e chunks (async, throttled). */
-export async function publishImage(gwId: string, data: Uint8Array, contentType: string): Promise<boolean> {
-  if (!publishCommand(gwId, { cmd: "img_b", total: data.length, content: contentType })) return false;
+/** Builds the img_b + N×img_c + img_e commands, each carrying `dev` when set. */
+export function buildImageCommands(dev: string, data: Uint8Array, contentType: string): Record<string, unknown>[] {
+  const withDev = (m: Record<string, unknown>) => {
+    if (dev) m["dev"] = dev;
+    return m;
+  };
+  const out: Record<string, unknown>[] = [withDev({ cmd: "img_b", total: data.length, content: contentType })];
   const chunk = 480;
   for (let i = 0; i < data.length; i += chunk) {
     const end = Math.min(i + chunk, data.length);
     const b64 = Buffer.from(data.buffer, data.byteOffset + i, end - i).toString("base64");
-    if (!publishCommand(gwId, { cmd: "img_c", data: b64 })) return false;
-    await new Promise((r) => setTimeout(r, 20)); // small gap between chunks, as the Go server
+    out.push(withDev({ cmd: "img_c", data: b64 }));
   }
-  return publishCommand(gwId, { cmd: "img_e" });
+  out.push(withDev({ cmd: "img_e" }));
+  return out;
+}
+
+/** Streams a 2bpp image to a gateway (a target `dev`, empty = the gateway's default). */
+export async function publishImage(gwId: string, dev: string, data: Uint8Array, contentType: string): Promise<boolean> {
+  for (const cmd of buildImageCommands(dev, data, contentType)) {
+    if (!publishCommand(gwId, cmd)) return false;
+    if (cmd.cmd === "img_c") await new Promise((r) => setTimeout(r, 20)); // gap between chunks
+  }
+  return true;
 }

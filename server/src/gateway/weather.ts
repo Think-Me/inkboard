@@ -1,6 +1,6 @@
 // Server-side weather for the gateway: Open-Meteo + render to 2bpp (ported from weather.go).
-import type { Panel } from "../panels.js";
 import { renderCanvas, weatherDesc } from "./canvas.js";
+import { tagPanel } from "./panel.js";
 import { type Canvas as CanvasDef } from "./types.js";
 
 export interface WeatherNow { temp: number; code: number }
@@ -13,11 +13,15 @@ export async function fetchWeather(lat: string, lon: string): Promise<WeatherNow
   return { temp: d.current_weather.temperature, code: d.current_weather.weathercode };
 }
 
-/** Renders a weather snapshot (city optional) to the packed 2bpp frame. */
-export function renderWeather(temp: number, code: number, panel: Panel, city = ""): Uint8Array {
-  const c: CanvasDef = { background: 1, width: panel.width, height: panel.height, items: [] };
-  if (city) c.items.push({ type: "text", text: city, x: 10, y: 6, size: 22, color: 0 });
-  c.items.push({ type: "text", text: `${temp.toFixed(1)}C`, x: 10, y: 36, size: 40, color: 0 });
-  c.items.push({ type: "text", text: weatherDesc(code), x: 10, y: 88, size: 20, color: 3 });
-  return renderCanvas(c, panel);
+/** Renders a weather snapshot for a target size (base layout 250×122, scaled by height). */
+export function renderWeather(temp: number, code: number, w: number, h: number, city = ""): Uint8Array {
+  if (w <= 0) w = 250;
+  if (h <= 0) h = 122;
+  const scale = Math.max(1, h / 122);
+  const pad = Math.round(10 * scale);
+  const c: CanvasDef = { background: 1, width: w, height: h, items: [] };
+  if (city) c.items.push({ type: "text", text: city, x: pad, y: Math.round(6 * scale), size: 22 * scale, color: 0 });
+  c.items.push({ type: "text", text: `${temp.toFixed(1)}C`, x: pad, y: Math.round(36 * scale), size: 40 * scale, color: 0 });
+  c.items.push({ type: "text", text: weatherDesc(code), x: pad, y: Math.round(88 * scale), size: 20 * scale, color: 3 });
+  return renderCanvas(c, tagPanel(w, h));
 }

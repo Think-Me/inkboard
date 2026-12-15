@@ -47,6 +47,8 @@ export interface Canvas {
   width: number;
   height: number;
   items: CanvasItem[];
+  /** Target screen id (mac/name); set by the designer, else by the ?dev= query. */
+  dev?: string;
 }
 
 export interface TodoItem {
@@ -58,6 +60,9 @@ export interface TodoItem {
 export interface TagDevice {
   name: string;
   mac: string;
+  /** Logical canvas size (px); absent on older gateway firmware. */
+  w?: number;
+  h?: number;
 }
 
 export interface Gateway {

@@ -8,7 +8,7 @@ import { glyphFor, measure, type BitmapFont } from "../render/bdf.js";
 import { faceForFont } from "./fonts.js";
 import { tagPanel } from "./panel.js";
 import { ditherImageToCanvas, decodeImageData } from "./image.js";
-import { type Canvas as CanvasDef, type CanvasItem } from "./types.js";
+import { type Canvas as CanvasDef, type CanvasItem, type TodoItem } from "./types.js";
 import QRCode from "qrcode";
 
 const inkOf = (c?: number): Ink => ((c ?? 0) & 3) as Ink;
@@ -449,6 +449,22 @@ export function measureItems(c: CanvasDef): ItemBox[] {
         return { x: item.x, y: item.y, w: item.w ?? 0, h: item.h ?? 0 };
     }
   });
+}
+
+// ── standalone todo list (server-side API), ported from canvas.go ──
+
+export function renderTodo(items: TodoItem[], w: number, h: number): Uint8Array {
+  if (w <= 0) w = 250;
+  if (h <= 0) h = 122;
+  const c: CanvasDef = { background: 1, width: w, height: h, items: [] };
+  let y = 4;
+  for (const it of items) {
+    if (y > h - 20) break;
+    c.items.push({ type: "text", text: it.text, x: 16, y, size: 16, color: 0, font: "fusion" });
+    c.items.push({ type: "rect", x: 4, y: y + 4, w: 8, h: 8, color: it.done ? 2 : 0 });
+    y += 18;
+  }
+  return renderCanvas(c, tagPanel(w, h));
 }
 
 // re-export for the todo / weather renderers

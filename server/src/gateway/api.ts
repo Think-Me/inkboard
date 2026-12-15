@@ -5,12 +5,12 @@ import type { Hono } from "hono";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Db } from "../db.js";
-import type { Panel } from "../panels.js";
 import { listGateways, getGateway, setTodoItems, setHeartbeatSec } from "./db.js";
 import { publishCommand, publishImage } from "./mqtt.js";
-import { renderCanvas, renderCanvasPng, measureItems, weatherDesc } from "./canvas.js";
+import { renderCanvas, renderCanvasPng, measureItems, weatherDesc, renderTodo } from "./canvas.js";
 import { fetchWeather, renderWeather } from "./weather.js";
 import { processImage } from "./image.js";
+import { targetSize } from "./screen_specs.js";
 import { tagPanel } from "./panel.js";
 import { type Canvas as CanvasDef, type TodoItem } from "./types.js";
 
@@ -22,19 +22,6 @@ const FONT_LIST = [
 ];
 
 const indexHtml = fileURLToPath(new URL("../../assets/gateway/index.html", import.meta.url));
-
-/** The standalone todo list, laid out as the Go server did (text + a filled 8×8 box). */
-function renderTodo(items: TodoItem[], panel: Panel): Uint8Array {
-  const c: CanvasDef = { background: 1, width: panel.width, height: panel.height, items: [] };
-  let y = 4;
-  for (const it of items) {
-    if (y > panel.height - 20) break;
-    c.items.push({ type: "text", text: it.text, x: 16, y, size: 16, color: 0, font: "fusion" });
-    c.items.push({ type: "rect", x: 4, y: y + 4, w: 8, h: 8, color: it.done ? 2 : 0 });
-    y += 18;
-  }
-  return renderCanvas(c, panel);
-}
 
 export function gatewayApiRoutes(app: Hono, db: Db): void {
   // The canvas designer (merged from gateway-server). Served same-origin so the /gateway
@@ -63,13 +50,15 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
 
   app.post("/api/gateways/:id/image", async (c) => {
     const gwId = c.req.param("id");
+    const dev = c.req.query("dev") ?? "";
     const form = await c.req.formData();
     const file = form.get("image");
     if (!(file instanceof File)) return c.text("need image file", 400);
     const buf = new Uint8Array(await file.arrayBuffer());
-    const data = processImage(buf, 250, 122);
+    const { w, h } = targetSize(db, gwId, dev);
+    const data = processImage(buf, w, h);
     if (!data) return c.text("process image", 400);
-    const ok = await publishImage(gwId, data, "image");
+    const ok = await publishImage(gwId, dev, data, "image");
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);
   });
 
@@ -80,32 +69,39 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
 
   app.post("/api/gateways/:id/todo", async (c) => {
     const gwId = c.req.param("id");
+    const dev = c.req.query("dev") ?? "";
     const body = (await c.req.json()) as { items?: TodoItem[] };
     const items = body.items ?? [];
     setTodoItems(db, gwId, items);
-    const data = renderTodo(items, tagPanel(250, 122));
-    const ok = await publishImage(gwId, data, "todo");
+    const { w, h } = targetSize(db, gwId, dev);
+    const data = renderTodo(items, w, h);
+    const ok = await publishImage(gwId, dev, data, "todo");
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);
   });
 
   app.post("/api/gateways/:id/canvas", async (c) => {
     const gwId = c.req.param("id");
     const canvas = (await c.req.json()) as CanvasDef;
-    const data = renderCanvas(canvas, tagPanel(canvas.width, canvas.height));
-    const ok = await publishImage(gwId, data, "canvas");
+    const dev = c.req.query("dev") || canvas.dev || "";
+    const { w, h } = targetSize(db, gwId, dev);
+    canvas.width = w; canvas.height = h; // 强制按目标屏尺寸，保证字节数匹配屏缓冲
+    const data = renderCanvas(canvas);
+    const ok = await publishImage(gwId, dev, data, "canvas");
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);
   });
 
   app.post("/api/gateways/:id/weather", async (c) => {
     const gwId = c.req.param("id");
+    const dev = c.req.query("dev") ?? "";
     const lat = process.env.WEATHER_LAT ?? "30.6918";
     const lon = process.env.WEATHER_LON ?? "111.2860";
     const city = process.env.WEATHER_CITY ?? "";
     let temp = 0, code = 0;
     try { ({ temp, code } = await fetchWeather(lat, lon)); }
     catch (e) { return c.text(`fetch weather: ${e instanceof Error ? e.message : e}`, 500); }
-    const data = renderWeather(temp, code, tagPanel(250, 122), city);
-    const ok = await publishImage(gwId, data, "weather");
+    const { w, h } = targetSize(db, gwId, dev);
+    const data = renderWeather(temp, code, w, h, city);
+    const ok = await publishImage(gwId, dev, data, "weather");
     return ok ? c.json({ status: "ok", temp: `${temp}`, bytes: data.length }) : c.text("publish fail", 500);
   });
 

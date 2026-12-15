@@ -285,7 +285,7 @@ async function renderList(){
         <select style="width:90px" onchange="setHeartbeat('${g.id}',this.value)">
           ${[3,5,10,15,30].map(s=>`<option value="${s}" ${cur===s?'selected':''}>${s} 秒</option>`).join('')}</select>
         <span class="hint">（越短越实时）</span></div>
-      <div class="gw-devices">${ds.map(d=>`<div class="dev"><span class="dev-name">🖥 ${d.name}</span><span class="muted dev-mac">${shortMac(d.mac)}</span></div>`).join('')||'<div class="muted">无墨水屏</div>'}</div>
+      <div class="gw-devices">${ds.map(d=>`<div class="dev"><span class="dev-name">🖥 ${d.name}${d.w&&d.h?` · ${d.w}×${d.h}`:''}</span><span class="muted dev-mac">${shortMac(d.mac)}</span></div>`).join('')||'<div class="muted">无墨水屏</div>'}</div>
     </div>`}).join(''):'<div class="card muted">暂无网关，等待网关上线…</div>'}</div>`;
 }
 async function setHeartbeat(id,sec){try{await api('/api/gateways/'+id+'/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'set_hb',sec:+sec})});toast(`心跳已设为 ${sec} 秒`)}catch(e){toast('设置失败：'+e)}}
@@ -309,21 +309,40 @@ const ADD_WIDGETS=[
   {t:'weather',ico:'☀',n:'天气'},
   {t:'imageslot',ico:'▧',n:'图槽轮播'}];
 
-function newCanvas(){return{width:250,height:122,background:1,items:[]}}
+function newCanvas(w,h){return{width:w||250,height:h||122,background:1,items:[]}}
+function canvasKey(gw,dev){return 'inktag_canvas_'+gw+'_'+(dev||'default')}
+// 切换目标屏：各自独立画布草稿与尺寸
+function switchDevice(dev){
+  if(!ED||dev===ED.dev)return;
+  try{localStorage.setItem(canvasKey(ED.gw,ED.dev),snapshot())}catch(e){}
+  ED.dev=dev;
+  const d=(ED.devices||[]).find(x=>(x.mac||x.name)===dev);
+  let loaded=false;
+  try{const sv=localStorage.getItem(canvasKey(ED.gw,dev));if(sv){ED.canvas=JSON.parse(sv);loaded=true}}catch(e){}
+  if(!loaded)ED.canvas=newCanvas(d?.w,d?.h);
+  const sub=document.getElementById('headSub');
+  if(sub)sub.textContent=ED.canvas.width+' × '+ED.canvas.height+' · 四色 · 静态页面 · '+ED.gw;
+  ED.sel=[];renderAll();toast('已切换到 '+(d?.name||dev));
+}
 
 async function renderDetail(id){
   let g;try{g=await api('/api/gateways/'+id)}catch(e){
     app.innerHTML='<div class="list-wrap"><div class="card muted">网关不存在或已离线，等待上线…</div></div>';
     if(location.hash==='#/gw/'+id)setTimeout(()=>{if(location.hash==='#/gw/'+id)renderDetail(id)},3000);return}
-  ED={gw:id,canvas:newCanvas(),sel:[],tool:'select',guideX:[],guideY:[],drawColor:0,drawSize:2,theme:'light'};
-  try{const sv=localStorage.getItem('inktag_canvas_'+id);if(sv)ED.canvas=JSON.parse(sv)}catch(e){}
+  const devices=g.devices||[];
+  const def=devices[0]||null;
+  const defDev=def?(def.mac||def.name):'';
+  ED={gw:id,dev:defDev,devices,canvas:newCanvas(def?.w,def?.h),sel:[],tool:'select',guideX:[],guideY:[],drawColor:0,drawSize:2,theme:'light'};
+  try{const sv=localStorage.getItem(canvasKey(id,defDev));if(sv)ED.canvas=JSON.parse(sv)}catch(e){}
   app.innerHTML=`
   <div class="editor-page">
     <div class="ed-header"><div class="lab-toolbar">
       <div class="lab-toolbar-row">
         <button class="btn" onclick="location.hash='#/'">← 返回模板</button>
+        <select id="devSel" class="btn" onchange="switchDevice(this.value)" title="选择目标墨水屏">
+          ${devices.map(d=>`<option value="${d.mac||d.name}" ${((d.mac||d.name)===defDev)?'selected':''}>${d.name}${d.w&&d.h?` (${d.w}×${d.h})`:''}</option>`).join('')||'<option>无设备</option>'}</select>
         <div><div class="ed-head-title">专注清单</div>
-          <div class="ed-head-sub">${ED.canvas.width} × ${ED.canvas.height} · 四色 · 静态页面 · ${g.id}</div></div>
+          <div class="ed-head-sub" id="headSub">${ED.canvas.width} × ${ED.canvas.height} · 四色 · 静态页面 · ${g.id}</div></div>
         <div class="spacer"></div>
         <button class="btn" onclick="confirmNativeLayout('calendar')" title="切换到设备原生日历布局">📅 原生日历</button>
         <button class="btn" onclick="undo()" title="Ctrl/⌘+Z">↶ 撤销</button>
@@ -618,7 +637,7 @@ function schedulePreview(){
   clearTimeout(previewTimer);
   previewTimer=setTimeout(()=>{refreshPreview();refreshBoxes()},120);
   clearTimeout(window._autoSaveT);
-  window._autoSaveT=setTimeout(()=>{if(ED)try{localStorage.setItem('inktag_canvas_'+ED.gw,snapshot())}catch(e){}},800);
+  window._autoSaveT=setTimeout(()=>{if(ED)try{localStorage.setItem(canvasKey(ED.gw,ED.dev),snapshot())}catch(e){}},800);
 }
 function renderAll(){renderToolbar();renderLeft();renderProps();applyZoom();drawOverlay();renderWidgetActions();schedulePreview()}
 
@@ -932,7 +951,7 @@ window.addEventListener('keydown',e=>{
 });
 
 /* ============ 保存 / 导出 / 预览弹窗 ============ */
-function saveWork(){try{localStorage.setItem('inktag_canvas_'+ED.gw,snapshot());toast('页面已保存到本机资源库（不上传设备）')}catch(e){toast('保存失败：'+e)}}
+function saveWork(){try{localStorage.setItem(canvasKey(ED.gw,ED.dev),snapshot());toast('页面已保存到本机资源库（不上传设备）')}catch(e){toast('保存失败：'+e)}}
 function downloadPNG(){refreshPreview();setTimeout(()=>{const i=document.getElementById('canvasImg');
   if(i&&i.src){const a=document.createElement('a');a.href=i.src;a.download='canvas.png';a.click();toast('PNG 已按原始分辨率导出')}},350)}
 function openDeviceEffect(){
@@ -951,20 +970,26 @@ function openDeviceEffect(){
 function devZoom(d){window._devScale=Math.max(1,Math.min(6,window._devScale+d));
   const im=document.getElementById('devImg');if(im)im.style.width=(ED.canvas.width*window._devScale)+'px'}
 function loadTemplate(){pushUndo();
-  ED.canvas={width:250,height:122,background:1,items:[
-    {type:'text',text:'今日专注',x:12,y:6,size:24,color:0,font:'fusion'},
-    {type:'divider',x:12,y:34,w:226,color:0},
-    {type:'todo',x:12,y:40,w:200,size:12,color:0,font:'fusion',
+  const W=ED.canvas.width||250,H=ED.canvas.height||122,sx=W/250,sy=H/122;
+  const P=(x,y)=>[Math.round(x*sx),Math.round(y*sy)];
+  const [tx,ty]=P(12,6),[dx,dy]=P(12,34),[qx,qy]=P(12,40);
+  ED.canvas={width:W,height:H,background:1,items:[
+    {type:'text',text:'今日专注',x:tx,y:ty,size:24*Math.min(sx,sy),color:0,font:'fusion'},
+    {type:'divider',x:dx,y:dy,w:Math.round(226*sx),color:0},
+    {type:'todo',x:qx,y:qy,w:Math.round(200*sx),size:12*Math.min(sx,sy),color:0,font:'fusion',
       cells:[['完成设计器'],['测试墨水屏'],['部署上线']],checks:[true,false,false]},
   ]};ED.sel=[];renderAll();toast('已从模板创建独立页面')}
 
 /* ============ 下发 ============ */
-async function sendCanvas(){try{const d=await api('/api/gateways/'+ED.gw+'/canvas',
+function devQuery(){return ED&&ED.dev?('?dev='+encodeURIComponent(ED.dev)):''}
+async function sendCanvas(){try{
+  ED.canvas.dev=ED.dev;
+  const d=await api('/api/gateways/'+ED.gw+'/canvas'+devQuery(),
   {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ED.canvas)});
   toast('已渲染下发 '+d.bytes+' 字节')}catch(e){toast('下发失败：'+e)}}
-async function sendWeather(){try{const d=await api('/api/gateways/'+ED.gw+'/weather',{method:'POST'});
+async function sendWeather(){try{const d=await api('/api/gateways/'+ED.gw+'/weather'+devQuery(),{method:'POST'});
   toast('天气已下发 '+d.temp+'C')}catch(e){toast('失败：'+e)}}
-async function sendCmd(cmd){try{await api('/api/gateways/'+ED.gw+'/cmd',
+async function sendCmd(cmd){try{if(ED&&ED.dev)cmd.dev=ED.dev;await api('/api/gateways/'+ED.gw+'/cmd',
   {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd)});toast('已下发')}catch(e){toast('失败：'+e)}}
 
 /* 切换到设备原生布局（日历/时钟）：先弹窗确认再下发 */
@@ -992,7 +1017,7 @@ async function doNativeLayout(kind){
   try{
     const r=await api('/api/gateways/'+ED.gw+'/cmd',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({cmd:'set_mode',mode:kind,native:true})});
+      body:JSON.stringify(Object.assign({cmd:'set_mode',mode:kind,native:true},ED&&ED.dev?{dev:ED.dev}:{}))});
     document.getElementById('nativeDlg')?.remove();
     toast('已下发原生'+(kind==='calendar'?'日历':'时钟')+'布局命令');
   }catch(e){
