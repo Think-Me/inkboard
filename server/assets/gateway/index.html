@@ -44,13 +44,18 @@ h2,h3,h4{margin:0}
 .btn.icon{padding:6px 8px;font-size:13px}
 
 /* ============ 列表页 ============ */
-.list-head{background:var(--surface);border-bottom:1px solid var(--line);padding:14px 22px;font-size:16px;font-weight:700}
-.list-wrap{max-width:760px;margin:20px auto;padding:0 16px}
+.list-wrap{max-width:880px;margin:24px auto;padding:0 16px}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:12px}
 .gw-item{cursor:pointer}.gw-item:hover{border-color:var(--accent)}
+.gw-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.gw-name{font-weight:600}
+.gw-hb{margin-top:10px;display:flex;align-items:center;gap:6px}
+.gw-devices{margin-top:10px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 .on{background:#22c55e}.off{background:#9ca3af}
-.dev{background:var(--surface-soft);border-radius:5px;padding:7px 10px;margin:4px 0}
+.dev{background:var(--surface-soft);border-radius:5px;padding:7px 10px;margin:4px 0;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.dev-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dev-mac{flex:none;font-size:11px}
 
 /* ============ 编辑器骨架 ============ */
 .editor-page{height:100dvh;display:flex;flex-direction:column;overflow:hidden}
@@ -245,6 +250,7 @@ function toast(m){toastEl.textContent=m;toastEl.classList.add('show');setTimeout
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
 function dotCls(o){return o?'on':'off'}
 function contentName(c){return {weather:'天气',todo:'待办',canvas:'画布',image:'图片',none:'无'}[c]||c||'无'}
+function shortMac(m){if(!m)return '-';return m.length>14?m.slice(0,8)+'…'+m.slice(-4):m}
 
 /* ============ 字体表 ============ */
 let FONTS=[];
@@ -268,18 +274,18 @@ function sizeOptions(fontId,cur){
 /* ============ 列表页 ============ */
 async function renderList(){
   let gws;try{gws=await api('/api/gateways')}catch(e){app.innerHTML=`<div class="list-wrap"><div class="card">加载失败：${e}</div></div>`;return}
-  app.innerHTML=`<div class="list-head">InkTag · 网关管理</div><div class="list-wrap">${gws.length?gws.map(g=>{
+  app.innerHTML=`<div class="list-wrap">${gws.length?gws.map(g=>{
     const ds=g.devices||[],cur=g.heartbeat_sec||5;
     return `<div class="card gw-item" onclick="location.hash='#/gw/${g.id}'">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <span style="font-weight:600"><span class="dot ${dotCls(g.online)}"></span>${g.id}</span>
+      <div class="gw-top">
+        <span class="gw-name"><span class="dot ${dotCls(g.online)}"></span>${g.id}</span>
         <span class="muted">${g.online?'在线':'离线'} · ${ds.length} 块墨水屏</span></div>
-      <div style="margin-top:8px;display:flex;align-items:center;gap:6px" onclick="event.stopPropagation()">
+      <div class="gw-hb" onclick="event.stopPropagation()">
         <span class="muted">心跳间隔</span>
         <select style="width:90px" onchange="setHeartbeat('${g.id}',this.value)">
           ${[3,5,10,15,30].map(s=>`<option value="${s}" ${cur===s?'selected':''}>${s} 秒</option>`).join('')}</select>
         <span class="hint">（越短越实时）</span></div>
-      <div style="margin-top:10px">${ds.map(d=>`<div class="dev">🖥 ${d.name}<span class="muted" style="float:right">${d.mac||''}</span></div>`).join('')||'<div class="muted">无墨水屏</div>'}</div>
+      <div class="gw-devices">${ds.map(d=>`<div class="dev"><span class="dev-name">🖥 ${d.name}</span><span class="muted dev-mac">${shortMac(d.mac)}</span></div>`).join('')||'<div class="muted">无墨水屏</div>'}</div>
     </div>`}).join(''):'<div class="card muted">暂无网关，等待网关上线…</div>'}</div>`;
 }
 async function setHeartbeat(id,sec){try{await api('/api/gateways/'+id+'/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'set_hb',sec:+sec})});toast(`心跳已设为 ${sec} 秒`)}catch(e){toast('设置失败：'+e)}}
