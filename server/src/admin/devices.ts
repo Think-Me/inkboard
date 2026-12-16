@@ -17,6 +17,7 @@ import { sleepSeconds } from "../schedule.js";
 import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
 import { pushTagFrame } from "../gateway/push.js";
+import { tagBatteryPercent } from "../gateway/db.js";
 import { previewPng } from "../render/pack.js";
 import { ORIENTATIONS, isPortrait, screenLabel } from "../panels.js";
 
@@ -133,8 +134,8 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
           ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : ""}</div>${status(d, s, t)}</div>
         <p class="muted small" style="margin:8px 0 12px">正在播放：${current}</p>
         ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png" alt="当前画面"></a>` : ""}
-        <div class="stats"><div class="stat"><small>电量</small><b>${isTag ? "—" : battery(d.battery_v)}</b></div>
-          <div class="stat"><small>信号</small><b>${isTag ? "—" : signal(d.rssi)}</b></div>
+        <div class="stats"><div class="stat"><small>电量</small><b>${isTag ? (d.battery_v ? `${tagBatteryPercent(Math.round(d.battery_v * 1000))}%` : "—") : battery(d.battery_v)}</b></div>
+          <div class="stat"><small>信号</small><b>${isTag ? (d.rssi ? signal(d.rssi) : "—") : signal(d.rssi)}</b></div>
           <div class="stat"><small>${isTag ? "最近心跳" : "下次刷新"}</small><b>${isTag ? (d.last_seen ? ago(d.last_seen, t) : "—") : (nw ? hm(nw) : "—")}</b></div></div>
         <div class="spread" style="margin-top:14px"><span class="muted small">${isTag ? "最近上报" : "上次刷新"} ${ago(d.last_seen, t)}</span>
           <span class="row">${d.status === "pending" ? html`<form method="post" action="/admin/devices/${d.mac}/approve"><button class="primary">批准接入</button></form>` : ""}
@@ -439,7 +440,7 @@ function deviceTab(db: Db, d: Device, s: DeviceSettings, now: Date): Tab {
   return {
     html: html`<div class="cols">
       <form method="post" action="/admin/devices/${d.mac}/display" class="card"><h2>名称与显示</h2>
-        <label class="field"><span>名称</span><input type="text" name="name" value="${s.name}" placeholder="例如 客厅、书房" maxlength="24">
+        <label class="field"><span>名称</span><input type="text" name="name" value="${s.name || d.name}" placeholder="例如 客厅、书房" maxlength="24">
           <small>不填时显示为"${deviceName(db, d, { ...s, name: "" })}"。</small></label>
         <label class="field"><span>屏幕方向</span><select name="orientation">${opts(s.orientation, ORIENTATIONS)}</select>
           <small>屏幕怎么摆放。纵向是把横放的屏逆时针转 90° 竖起来；画面会按这个方向正着显示。还没做竖版的布局，竖放时先显示一条提示。断网时的离线日历暂时还是横版。</small></label>
@@ -449,11 +450,11 @@ function deviceTab(db: Db, d: Device, s: DeviceSettings, now: Date): Tab {
         <div style="margin-top:14px"><button class="primary">保存</button></div></form>
       <div class="stack">
         <section class="card"><h2>电量与连接</h2>${batteryChart(telemetry(db, d.mac, new Date(now.getTime() - 7 * 86_400_000).toISOString()), now)}
-          <dl class="kv" style="margin-top:8px"><dt>电量</dt><dd>${battery(d.battery_v)}${d.battery_v ? ` · ${d.battery_v.toFixed(2)} V` : ""}</dd>
+          <dl class="kv" style="margin-top:8px"><dt>电量</dt><dd>${d.gateway_id ? (d.battery_v ? `${tagBatteryPercent(Math.round(d.battery_v * 1000))}% · ${d.battery_v.toFixed(2)} V` : "—") : `${battery(d.battery_v)}${d.battery_v ? ` · ${d.battery_v.toFixed(2)} V` : ""}`}</dd>
           <dt>信号</dt><dd>${signal(d.rssi)}${d.rssi ? ` · ${d.rssi} dBm` : ""}</dd><dt>MAC 地址</dt><dd><code>${d.mac}</code>（${macTail(d.mac)}）</dd>
           <dt>屏幕</dt><dd>${d.width ? screenLabel(d) : "—"}</dd><dt>请求次数</dt><dd>${d.requests}</dd><dt>上次启动</dt><dd class="small">${d.boot ?? "—"}</dd></dl></section>
-        <section class="card"><h2>解绑</h2><p class="muted small" style="margin-top:-6px">解绑后这块屏会显示新的配对码，可以重新绑定到任何账号；它的播放设置和内容会清除。</p>
-          <form method="post" action="/admin/devices/${d.mac}/delete" onsubmit="return confirm('解绑这块屏？')"><button>解绑设备</button></form></section>
+        ${d.gateway_id ? "" : html`<section class="card"><h2>解绑</h2><p class="muted small" style="margin-top:-6px">解绑后这块屏会显示新的配对码，可以重新绑定到任何账号；它的播放设置和内容会清除。</p>
+          <form method="post" action="/admin/devices/${d.mac}/delete" onsubmit="return confirm('解绑这块屏？')"><button>解绑设备</button></form></section>`}
       </div></div>`,
   };
 }

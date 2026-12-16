@@ -87,17 +87,39 @@ export function upsertTagDevice(db: Db, gwId: string, tag: TagDevice): string {
   const mac = tagMac(gwId, tag.mac);
   const panel = tagPanel(tag.w ?? 250, tag.h ?? 122);
   const nowIso = new Date().toISOString();
+  const batteryV = typeof tag.battery_mv === "number" ? tag.battery_mv / 1000 : null;
+  const rssi = typeof tag.rssi === "number" ? tag.rssi : null;
   const existing = getDevice(db, mac);
   if (existing) {
-    db.prepare("UPDATE device SET name = ?, panel = ?, width = ?, height = ?, colors = ?, gateway_id = ?, last_seen = ? WHERE mac = ?")
-      .run(tag.name || null, panel.id, tag.w ?? null, tag.h ?? null, 4, gwId, nowIso, mac);
+    db.prepare("UPDATE device SET name = ?, panel = ?, width = ?, height = ?, colors = ?, gateway_id = ?, last_seen = ?, battery_v = ?, rssi = ? WHERE mac = ?")
+      .run(tag.name || null, panel.id, tag.w ?? null, tag.h ?? null, 4, gwId, nowIso, batteryV, rssi, mac);
   } else {
-    db.prepare("INSERT INTO device (mac, key, panel, width, height, colors, name, status, created_at, last_seen, gateway_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)")
-      .run(mac, randomBytes(16).toString("hex"), panel.id, tag.w ?? null, tag.h ?? null, 4, tag.name || null, nowIso, nowIso, gwId);
+    db.prepare("INSERT INTO device (mac, key, panel, width, height, colors, name, status, created_at, last_seen, gateway_id, battery_v, rssi) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)")
+      .run(mac, randomBytes(16).toString("hex"), panel.id, tag.w ?? null, tag.h ?? null, 4, tag.name || null, nowIso, nowIso, gwId, batteryV, rssi);
     const admin = db.prepare("SELECT id FROM user WHERE admin = 1 ORDER BY id LIMIT 1").get() as { id: number } | undefined;
     if (admin) db.prepare("UPDATE device SET owner_id = ? WHERE mac = ?").run(admin.id, mac);
   }
   return mac;
+}
+
+/**
+ * CR2450 (3 V lithium-manganese coin cell) discharge curve: 3.0 V full, 2.3 V empty.
+ * Millivolts → percent.
+ */
+const CR2450_CURVE: [number, number][] = [
+  [2300, 0], [2400, 5], [2500, 15], [2600, 30], [2700, 50], [2800, 70], [2900, 90], [3000, 100],
+];
+
+export function tagBatteryPercent(mv: number): number {
+  if (mv <= CR2450_CURVE[0][0]) return 0;
+  for (let i = 1; i < CR2450_CURVE.length; i++) {
+    const [v1, p1] = CR2450_CURVE[i];
+    if (mv <= v1) {
+      const [v0, p0] = CR2450_CURVE[i - 1];
+      return Math.round(p0 + ((mv - v0) * (p1 - p0)) / (v1 - v0));
+    }
+  }
+  return 100;
 }
 
 /** Records the mode last pushed to a device (tags are push-only; used for the overview echo). */

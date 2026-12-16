@@ -63,6 +63,10 @@ export interface TagDevice {
   /** Logical canvas size (px); absent on older gateway firmware. */
   w?: number;
   h?: number;
+  /** Battery voltage in millivolts (CR2450 coin cell). */
+  battery_mv?: number;
+  /** WiFi/BLE signal strength in dBm. */
+  rssi?: number;
 }
 
 export interface Gateway {
