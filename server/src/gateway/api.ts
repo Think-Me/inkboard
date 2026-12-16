@@ -18,9 +18,7 @@ import { tagPanel } from "./panel.js";
 import { type Canvas as CanvasDef, type TodoItem } from "./types.js";
 
 const FONT_LIST = [
-  { id: "zpix", name: "Z工坊像素黑体 CN", group: "墨水屏点阵" },
-  { id: "muzai", name: "目哉像素", group: "墨水屏点阵" },
-  { id: "wenquanyi", name: "文泉驿点阵宋体", group: "墨水屏点阵" },
+  { id: "wenquanyi", name: "文泉驿 9号", group: "墨水屏点阵" },
   { id: "fusion", name: "缝合像素 · 简体中文", group: "墨水屏点阵" },
 ];
 
