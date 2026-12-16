@@ -21,9 +21,10 @@ const panelSize = (d: Device) => diagonalOf(d);
 /** The device's name, or "3.98 寸屏" (numbered when the user has several unnamed ones of that size). */
 export function deviceName(db: Db, d: Device, s = getSettings(db, d)): string {
   if (s.name) return s.name;
+  if (d.name) return d.name; // a tag reports its own name (e.g. "IKT_OM_CE14")
   const size = panelSize(d);
   const base = size ? `${size} 寸屏` : "墨水屏";
-  const same = listDevices(db).filter((x) => panelSize(x) === size && !getSettings(db, x).name)
+  const same = listDevices(db).filter((x) => panelSize(x) === size && !getSettings(db, x).name && !x.name)
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
   const k = same.findIndex((x) => x.mac === d.mac);
   return same.length > 1 && k >= 0 ? `${base} ${k + 1}` : base;

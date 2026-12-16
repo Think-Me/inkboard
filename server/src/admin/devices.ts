@@ -122,7 +122,11 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
       // a tag's raw id lives after the "tag:{gw}:" prefix of its synthetic MAC
       const tagRaw = isTag ? d.mac.split(":").slice(2).join(":") : "";
       const nw = nextWake(d, s);
-      const current = s.pin ? `${modeName(s.pin.mode)}（临时）` : activeItems(s, t).map((i) => modeName(i.mode)).join(" · ");
+      // a tag echoes the mode last pushed to it (it cannot report what it shows);
+      // a screen's is derived from its playlist / pin
+      const current = isTag
+        ? (d.last_mode ? modeName(d.last_mode) : (s.pin ? `${modeName(s.pin.mode)}（临时）` : activeItems(s, t).map((i) => modeName(i.mode)).join(" · ")))
+        : s.pin ? `${modeName(s.pin.mode)}（临时）` : activeItems(s, t).map((i) => modeName(i.mode)).join(" · ");
       return html`<section class="card">
         <div class="spread" style="align-items:flex-start"><div><h2 style="margin:0">${deviceName(db, d, s)}</h2>
           <code class="mac" title="MAC 地址">${isTag ? macTail(tagRaw) : d.mac}</code>

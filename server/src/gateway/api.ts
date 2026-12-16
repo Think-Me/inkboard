@@ -8,7 +8,7 @@ import type { Db } from "../db.js";
 import { getDevice, setSetting } from "../db.js";
 import { asDevice } from "../data/content.js";
 import { getSettings, saveSettings } from "../data/devices.js";
-import { listGateways, getGateway, setTodoItems, setHeartbeatSec, tagMac } from "./db.js";
+import { listGateways, getGateway, setTodoItems, setHeartbeatSec, tagMac, setLastMode } from "./db.js";
 import { publishCommand, publishImage } from "./mqtt.js";
 import { renderCanvas, renderCanvasPng, measureItems, weatherDesc, renderTodo } from "./canvas.js";
 import { fetchWeather, renderWeather } from "./weather.js";
@@ -23,6 +23,12 @@ const FONT_LIST = [
 ];
 
 const indexHtml = fileURLToPath(new URL("../../assets/gateway/index.html", import.meta.url));
+
+/** Marks the mode last pushed to a tag (the overview echoes this instead of the playlist). */
+function markTagMode(db: Db, gwId: string, dev: string, mode: string): void {
+  const tag = getGateway(db, gwId)?.devices.find((d) => d.mac === dev || d.name === dev);
+  if (tag) setLastMode(db, tagMac(gwId, tag.mac), mode);
+}
 
 export function gatewayApiRoutes(app: Hono, db: Db): void {
   // The canvas designer (merged from gateway-server), served same-origin for the
@@ -60,6 +66,7 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
     const data = processImage(buf, w, h);
     if (!data) return c.text("process image", 400);
     const ok = await publishImage(gwId, dev, data, "image");
+    if (ok) markTagMode(db, gwId, dev, "image");
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);
   });
 
@@ -77,6 +84,7 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
     const { w, h } = targetSize(db, gwId, dev);
     const data = renderTodo(items, w, h);
     const ok = await publishImage(gwId, dev, data, "todo");
+    if (ok) markTagMode(db, gwId, dev, "todo");
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);
   });
 
@@ -93,6 +101,7 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
       if (getDevice(db, devMac)) {
         asDevice(devMac, () => setSetting(db, "mode:freeform", JSON.stringify(canvas)));
       }
+      setLastMode(db, devMac, "freeform");
     }
     const data = renderCanvas(canvas);
     const ok = await publishImage(gwId, dev, data, "canvas");
@@ -111,6 +120,7 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
     const { w, h } = targetSize(db, gwId, dev);
     const data = renderWeather(temp, code, w, h, city);
     const ok = await publishImage(gwId, dev, data, "weather");
+    if (ok) markTagMode(db, gwId, dev, "weather");
     return ok ? c.json({ status: "ok", temp: `${temp}`, bytes: data.length }) : c.text("publish fail", 500);
   });
 

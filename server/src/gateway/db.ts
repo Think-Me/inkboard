@@ -99,3 +99,8 @@ export function upsertTagDevice(db: Db, gwId: string, tag: TagDevice): string {
   }
   return mac;
 }
+
+/** Records the mode last pushed to a device (tags are push-only; used for the overview echo). */
+export function setLastMode(db: Db, mac: string, mode: string): void {
+  db.prepare("UPDATE device SET last_mode = ? WHERE mac = ?").run(mode, mac);
+}
