@@ -12,6 +12,7 @@ import { SCREENS } from "../frames.js";
 import { parseTodo, serializeTodo, type TodoGroup } from "../screens/todo.js";
 import { panelOf } from "../deviceFrame.js";
 import { getSettings } from "../data/devices.js";
+import { pushTagFrame } from "../gateway/push.js";
 import { page, icon } from "./layout.js";
 
 const MAX_GROUPS = 20, MAX_ITEMS = 60;
@@ -139,6 +140,7 @@ export function todoRoutes(app: Hono, db: Db): void {
       const title = typeof body.title === "string" ? body.title.trim().slice(0, 12) : load().title;
       setModeConfig(db, "todo", fields(), { title, list: serializeTodo(cleanTodo(body.groups)) });
     });
+    await pushTagFrame(db, d.mac); // a BLE tag shows the change immediately
     return c.json({ ok: true });
   });
 

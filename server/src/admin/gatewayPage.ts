@@ -1,18 +1,32 @@
-// 网关: embeds the merged ink-gateway canvas designer (served same-origin at /gateway/app
-// by gateway/api.ts) in an iframe. The Go server has been merged into this process.
+// 网关: the Ai-M61 gateways and the BLE tags connected through them. Purely a device
+// list now — the tags are logical devices (see gateway/db.ts upsertTagDevice), so clicking
+// one goes to the shared /devices/<mac> page. The canvas designer lives in 自由排版.
 import type { Hono } from "hono";
 import { html } from "hono/html";
 import type { Db } from "../db.js";
+import { listGateways, tagMac } from "../gateway/db.js";
 import { page } from "./layout.js";
 
 export function gatewayRoutes(app: Hono, db: Db): void {
   app.get("/gateway", (c) => {
+    const gateways = listGateways(db);
+    const cards = gateways.map((g) => html`<section class="card">
+      <div class="spread"><h2 style="margin:0">${g.id}</h2>
+        <span class="pill ${g.online ? "ok" : ""}">${g.online ? "在线" : "离线"}</span></div>
+      <p class="muted small" style="margin:8px 0 12px">${g.devices.length} 块价签 · 心跳 ${g.heartbeatSec || 5}s</p>
+      ${g.devices.length
+        ? g.devices.map((d) => html`<a href="/devices/${tagMac(g.id, d.mac)}" class="card" style="display:block;margin-bottom:6px;padding:10px 12px;text-decoration:none">
+            <span style="font-weight:500">🖥 ${d.name}</span>${d.w && d.h ? html`<span class="muted"> · ${d.w}×${d.h}</span>` : ""}
+            <span class="muted" style="float:right">打开 →</span></a>`)
+        : html`<p class="muted small">暂无价签</p>`}
+    </section>`);
     return c.html(page(c, {
       title: "网关", nav: "gateway",
       body: html`<div class="head"><div><h1>网关</h1>
-        <p class="sub">墨水屏价签网关（Ai-M61）。网关通过 MQTT 接入，未配置 <code>MQTT_BROKER</code> 时仅可设计、不能下发。</p></div></div>
-        <iframe src="/gateway/app" title="网关画布设计器"
-          style="width:100%;height:calc(100vh - 150px);border:0;display:block"></iframe>`,
+        <p class="sub">Ai-M61 网关及它们连接的 BLE 价签。网关通过 MQTT 接入，未配置 <code>MQTT_BROKER</code> 时这里为空。</p></div></div>
+        ${gateways.length
+          ? html`<div class="grid">${cards}</div>`
+          : html`<div class="card empty">暂无网关。设置 <code>MQTT_BROKER</code> 后，网关会自动出现在这里并同步它的价签。</div>`}`,
     }));
   });
 }

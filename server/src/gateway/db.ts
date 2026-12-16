@@ -2,7 +2,10 @@
 // MQTT; the server stores the last-seen state and the admin-configured todo list and
 // heartbeat interval. "online" is derived from last_seen (offline after 60s).
 import type { Db } from "../db.js";
+import { getDevice, normalizeMac } from "../db.js";
+import { randomBytes } from "node:crypto";
 import { type Gateway, type TagDevice, type TodoItem } from "./types.js";
+import { tagPanel } from "./panel.js";
 
 export const OFFLINE_AFTER_SEC = 60;
 
@@ -68,4 +71,31 @@ export function setHeartbeatSec(db: Db, id: string, sec: number): void {
     INSERT INTO gateway (id, heartbeat_sec) VALUES (?, ?)
     ON CONFLICT(id) DO UPDATE SET heartbeat_sec = excluded.heartbeat_sec
   `).run(id, sec);
+}
+
+/** A tag's logical MAC in the device table (synthetic, never clashes with an ESP32 MAC). */
+export function tagMac(gwId: string, tagMac: string): string {
+  return normalizeMac(`tag:${gwId}:${tagMac}`);
+}
+
+/**
+ * Registers / refreshes a BLE tag as a logical device (a "screen" in the device table),
+ * so the overview, todo/messages/photo editors and the render path all treat it like any
+ * screen. New tags are bound to the first administrator.
+ */
+export function upsertTagDevice(db: Db, gwId: string, tag: TagDevice): string {
+  const mac = tagMac(gwId, tag.mac);
+  const panel = tagPanel(tag.w ?? 250, tag.h ?? 122);
+  const nowIso = new Date().toISOString();
+  const existing = getDevice(db, mac);
+  if (existing) {
+    db.prepare("UPDATE device SET name = ?, panel = ?, width = ?, height = ?, colors = ?, gateway_id = ?, last_seen = ? WHERE mac = ?")
+      .run(tag.name || null, panel.id, tag.w ?? null, tag.h ?? null, 4, gwId, nowIso, mac);
+  } else {
+    db.prepare("INSERT INTO device (mac, key, panel, width, height, colors, name, status, created_at, last_seen, gateway_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)")
+      .run(mac, randomBytes(16).toString("hex"), panel.id, tag.w ?? null, tag.h ?? null, 4, tag.name || null, nowIso, nowIso, gwId);
+    const admin = db.prepare("SELECT id FROM user WHERE admin = 1 ORDER BY id LIMIT 1").get() as { id: number } | undefined;
+    if (admin) db.prepare("UPDATE device SET owner_id = ? WHERE mac = ?").run(admin.id, mac);
+  }
+  return mac;
 }

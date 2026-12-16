@@ -16,6 +16,7 @@ import { todoRoutes } from "./admin/todoPage.js";
 import { deviceRoutes } from "./admin/devices.js";
 import { libraryRoutes } from "./admin/library.js";
 import { gatewayRoutes } from "./admin/gatewayPage.js";
+import { freeformRoutes } from "./admin/freeformPage.js";
 import { gatewayApiRoutes } from "./gateway/api.js";
 import { initGatewayDb } from "./gateway/db.js";
 import { startGatewayMqtt } from "./gateway/mqtt.js";
@@ -90,7 +91,8 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
   libraryRoutes(app, db, opts.now);  // 相册, 留言, 设置
   todoRoutes(app, db);               // 待办
   photoEditorRoutes(app, db);        // photo editor
-  gatewayRoutes(app, db);            // 网关（iframe 内嵌 ink-gateway 画布设计器）
+  gatewayRoutes(app, db);            // 网关（价签设备列表）
+  freeformRoutes(app, db);           // 自由排版（画布设计器）
 
   return app;
 }

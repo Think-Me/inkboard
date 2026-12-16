@@ -3,7 +3,8 @@
 // Enabled only when MQTT_BROKER is set (the inkboard-only install needs no broker).
 import mqtt from "mqtt";
 import type { Db } from "../db.js";
-import { upsertGateway } from "./db.js";
+import { upsertGateway, upsertTagDevice } from "./db.js";
+import { type TagDevice } from "./types.js";
 
 let client: mqtt.MqttClient | undefined;
 
@@ -30,8 +31,9 @@ export function startGatewayMqtt(db: Db): void {
     const gwId = parts[1], kind = parts[2];
     if (kind === "status") {
       try {
-        const s = JSON.parse(payload.toString()) as { gw?: string; content?: string; devices?: { name: string; mac: string }[] };
+        const s = JSON.parse(payload.toString()) as { gw?: string; content?: string; devices?: TagDevice[] };
         upsertGateway(db, gwId, s.content ?? "", s.devices ?? []);
+        for (const tag of s.devices ?? []) upsertTagDevice(db, gwId, tag);
       } catch (e) {
         console.warn(`[gateway] status parse fail ${gwId}: ${e instanceof Error ? e.message : e}`);
       }

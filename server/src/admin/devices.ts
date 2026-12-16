@@ -16,6 +16,7 @@ import { parseTodo } from "../screens/todo.js";
 import { sleepSeconds } from "../schedule.js";
 import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
+import { pushTagFrame } from "../gateway/push.js";
 import { previewPng } from "../render/pack.js";
 import { ORIENTATIONS, isPortrait, screenLabel } from "../panels.js";
 
@@ -48,6 +49,11 @@ const signal = (rssi: number | null) =>
 
 function status(d: Device, s: DeviceSettings, now: Date) {
   if (d.status === "pending") return html`<span class="pill warn">待批准</span>`;
+  // BLE tag: "online" = the gateway reported it in the last minute (no refresh schedule).
+  if (d.gateway_id) {
+    const online = d.last_seen !== null && now.getTime() - new Date(d.last_seen).getTime() < 60_000;
+    return online ? html`<span class="pill ok">在线</span>` : html`<span class="pill">离线</span>`;
+  }
   const nw = nextWake(d, s);
   if (!nw) return html`<span class="pill">未连接</span>`;
   return now.getTime() - nw.getTime() > 20 * 60_000 ? html`<span class="pill warn">已错过刷新</span>` : html`<span class="pill ok">在线</span>`;
@@ -111,17 +117,21 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     const cards = devices.map((d) => {
       const s = getSettings(db, d);
       const panel = panelOf(d);
+      const isTag = !!d.gateway_id;
+      // a tag's raw id lives after the "tag:{gw}:" prefix of its synthetic MAC
+      const tagRaw = isTag ? d.mac.split(":").slice(2).join(":") : "";
       const nw = nextWake(d, s);
       const current = s.pin ? `${modeName(s.pin.mode)}（临时）` : activeItems(s, t).map((i) => modeName(i.mode)).join(" · ");
       return html`<section class="card">
         <div class="spread" style="align-items:flex-start"><div><h2 style="margin:0">${deviceName(db, d, s)}</h2>
-          <code class="mac" title="MAC 地址">${d.mac}</code></div>${status(d, s, t)}</div>
+          <code class="mac" title="MAC 地址">${isTag ? macTail(tagRaw) : d.mac}</code>
+          ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : ""}</div>${status(d, s, t)}</div>
         <p class="muted small" style="margin:8px 0 12px">正在播放：${current}</p>
         ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png" alt="当前画面"></a>` : ""}
-        <div class="stats"><div class="stat"><small>电量</small><b>${battery(d.battery_v)}</b></div>
-          <div class="stat"><small>信号</small><b>${signal(d.rssi)}</b></div>
-          <div class="stat"><small>下次刷新</small><b>${nw ? hm(nw) : "—"}</b></div></div>
-        <div class="spread" style="margin-top:14px"><span class="muted small">上次刷新 ${ago(d.last_seen, t)}</span>
+        <div class="stats"><div class="stat"><small>电量</small><b>${isTag ? "—" : battery(d.battery_v)}</b></div>
+          <div class="stat"><small>信号</small><b>${isTag ? "—" : signal(d.rssi)}</b></div>
+          <div class="stat"><small>${isTag ? "最近心跳" : "下次刷新"}</small><b>${isTag ? (d.last_seen ? ago(d.last_seen, t) : "—") : (nw ? hm(nw) : "—")}</b></div></div>
+        <div class="spread" style="margin-top:14px"><span class="muted small">${isTag ? "最近上报" : "上次刷新"} ${ago(d.last_seen, t)}</span>
           <span class="row">${d.status === "pending" ? html`<form method="post" action="/admin/devices/${d.mac}/approve"><button class="primary">批准接入</button></form>` : ""}
           <a class="btn" href="/devices/${d.mac}">播放</a><a class="btn primary" href="/devices/${d.mac}?tab=content">内容</a></span></div></section>`;
     });
@@ -185,6 +195,8 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     }, cur));
     const also = arr("also").map((m) => getOwnDevice(db, m)).filter((x): x is Device => !!x && x.mac !== d.mac);
     for (const o of also) { const os = getSettings(db, o); saveSettings(db, o.mac, sanitizeSettings({ playlist, order, rotate, pin: os.pin }, os)); }
+    pushTagFrame(db, d.mac); // a BLE tag shows the new playlist immediately
+    for (const o of also) pushTagFrame(db, o.mac);
     return c.redirect(withFlash(`/devices/${d.mac}`, also.length ? `已保存，并应用到 ${also.length} 块其他屏` : "已保存，屏幕下次刷新时生效"));
   });
 

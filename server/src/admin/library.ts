@@ -9,6 +9,7 @@ import {
 } from "../data/photos.js";
 import { listMessages, messagesFor, addMessage, deleteMessage } from "../data/messages.js";
 import { getSettings, saveSettings, pinUntil } from "../data/devices.js";
+import { pushTagFrame } from "../gateway/push.js";
 import { asDevice, syncGroup } from "../data/content.js";
 import { setPlace, type Place } from "../data/weather.js";
 import { loadedHolidayYears } from "../data/calendar.js";
@@ -143,7 +144,10 @@ export function libraryRoutes(app: Hono, db: Db, now: () => Date): void {
     // every screen ticked: to all (also screens added later)
     const m = addMessage(db, one("from"), one("text"), now(), to.length && to.length < all.length ? to.map((d) => d.mac) : undefined);
     if (m && b.push) {
-      for (const d of to.length ? to : all) saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: "messages", ...pinUntil("3h", now()) } });
+      for (const d of to.length ? to : all) {
+        saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: "messages", ...pinUntil("3h", now()) } });
+        pushTagFrame(db, d.mac); // a BLE tag shows the message immediately
+      }
     }
     const msg = !m ? "留言是空的" : b.push ? "已发布，屏幕下次刷新时显示" : "已发布";
     return c.redirect(withFlash(safeBack(one("back"), "/messages"), msg));

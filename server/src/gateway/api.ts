@@ -24,9 +24,9 @@ const FONT_LIST = [
 const indexHtml = fileURLToPath(new URL("../../assets/gateway/index.html", import.meta.url));
 
 export function gatewayApiRoutes(app: Hono, db: Db): void {
-  // The canvas designer (merged from gateway-server). Served same-origin so the /gateway
-  // admin page can iframe it without mixed-content or cross-origin trouble.
-  app.get("/gateway/app", (c) => {
+  // The canvas designer (merged from gateway-server), served same-origin for the
+  // 自由排版 page to iframe without mixed-content or cross-origin trouble.
+  app.get("/freeform/app", (c) => {
     try { return c.html(readFileSync(indexHtml, "utf8")); }
     catch { return c.notFound(); }
   });

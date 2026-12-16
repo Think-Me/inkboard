@@ -34,6 +34,8 @@ export interface Device {
   ssid: string | null;
   /** Server domain the device connects to (scheme and path stripped). */
   server: string | null;
+  /** Owning gateway id for BLE tags (null for ESP32 screens). */
+  gateway_id: string | null;
 }
 
 export type Db = DatabaseSync;
@@ -61,7 +63,8 @@ export function openDb(path: string): Db {
       requests   INTEGER NOT NULL DEFAULT 0,
       ip         TEXT,
       ssid       TEXT,
-      server     TEXT
+      server     TEXT,
+      gateway_id TEXT
     );
     CREATE TABLE IF NOT EXISTS telemetry (
       mac       TEXT NOT NULL,
@@ -111,6 +114,7 @@ export function openDb(path: string): Db {
   if (!dcols.includes("ip")) db.exec("ALTER TABLE device ADD COLUMN ip TEXT");
   if (!dcols.includes("ssid")) db.exec("ALTER TABLE device ADD COLUMN ssid TEXT");
   if (!dcols.includes("server")) db.exec("ALTER TABLE device ADD COLUMN server TEXT");
+  if (!dcols.includes("gateway_id")) db.exec("ALTER TABLE device ADD COLUMN gateway_id TEXT");
   const pcols = (db.prepare("PRAGMA table_info(photo)").all() as { name: string }[]).map((c) => c.name);
   if (!pcols.includes("user_id")) db.exec("ALTER TABLE photo ADD COLUMN user_id INTEGER");
   reseedInheritedStudy(db);
@@ -179,7 +183,7 @@ export function registerDevice(db: Db, mac: string, status: Device["status"] = "
 export function touchDevice(
   db: Db,
   mac: string,
-  fields: Partial<Pick<Device, "panel" | "width" | "height" | "colors" | "battery_v" | "rssi" | "boot" | "fw" | "pair_code" | "inch" | "ip" | "ssid" | "server">> = {},
+  fields: Partial<Pick<Device, "panel" | "width" | "height" | "colors" | "battery_v" | "rssi" | "boot" | "fw" | "pair_code" | "inch" | "ip" | "ssid" | "server" | "gateway_id" | "name">> = {},
   countRequest = false,
 ): void {
   mac = normalizeMac(mac);

@@ -40,6 +40,17 @@ const MEASURED = {
 } satisfies Panel["measured"];
 
 export const PANELS: Record<string, Panel> = {
+  // 2.13" BLE price tag (250×122) behind the ink-gateway (Ai-M61).
+  tag213: {
+    id: "tag213",
+    name: '2.13" B/W/Y/R',
+    width: 250,
+    height: 122,
+    colors: 4,
+    codes: [0b00, 0b01, 0b10, 0b11],
+    cornerRadius: 0,
+    measured: MEASURED,
+  },
   // 3.98" SE0398NZ07 A0 (JD79660) / A1 (JD79661): same data format, the firmware differs.
   se0398: {
     id: "se0398",

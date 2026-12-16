@@ -3,22 +3,10 @@
 import { type Panel, PANELS } from "../panels.js";
 import { resolveSpec, type ScreenSpec } from "./screen_specs.js";
 
-/** 2.13" B/W/Y/R (250×122) — the gateway's default price tag. */
-export const TAG213: Panel = {
-  id: "tag213",
-  name: '2.13" B/W/Y/R',
-  width: 250,
-  height: 122,
-  colors: 4,
-  codes: [0b00, 0b01, 0b10, 0b11],
-  cornerRadius: 0,
-  measured: { black: [30, 30, 30], white: [220, 215, 205], yellow: [200, 195, 60], red: [180, 50, 50] },
-};
-
-/** The inkboard Panel for a screen spec; 400×300 reuses inkboard's 4.2" B/W/Y/R panel. */
+/** The inkboard Panel for a screen spec; 400×300 reuses inkboard's 4.2" panel, else 2.13". */
 export function specPanel(spec: ScreenSpec): Panel {
   if (spec.w === 400 && spec.h === 300) return PANELS["bwry42"]!;
-  return TAG213;
+  return PANELS["tag213"]!;
 }
 
 /** The panel for a tag resolution, resolved to a known spec (area-nearest fallback). */
