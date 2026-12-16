@@ -92,7 +92,8 @@ export function messageForm(db: Db, back: string, checked: (mac: string) => bool
     <textarea class="text" name="text" rows="3" maxlength="300" placeholder="${placeholder}" required></textarea>
     ${several ? html`<input type="hidden" name="targets" value="1"><div class="row" style="margin-top:10px"><span class="small muted">发给</span>${screenChecks(db, "to", checked)}</div>` : ""}
     <div class="spread" style="margin-top:10px"><div class="row"><input type="text" name="from" placeholder="署名" maxlength="12" style="width:100px">
-      <label class="check small"><input type="checkbox" name="push"> 立即显示（3 小时）</label></div><button class="primary">发布</button></div></form>`;
+      <label class="check small"><input type="checkbox" name="push"> 立即显示</label>
+      <select name="for" style="width:110px">${opts("3h", [["once", "显示一次"], ["1h", "1 小时"], ["3h", "3 小时"], ["today", "到今天结束"], ["forever", "直到取消"]])}</select></div><button class="primary">发布</button></div></form>`;
 }
 
 export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {

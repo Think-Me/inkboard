@@ -33,6 +33,7 @@ import { timetableMode } from "./screens/timetable.js";
 import { dashboardMode } from "./screens/dashboard.js";
 import { hitokotoMode } from "./screens/hitokoto.js";
 import { bigFontCompareMode } from "./screens/bigFontCompare.js";
+import { freeformMode } from "./screens/freeform.js";
 export type { Screen };
 
 async function weatherContext(db: Db, now: Date): Promise<Partial<ScreenContext>> {
@@ -77,6 +78,7 @@ export const SCREENS: Record<string, Screen> = {
   timetable: timetableMode,
   dashboard: dashboardMode,
   hitokoto: hitokotoMode,
+  freeform: freeformMode,
   market: marketMode,
   news: newsMode,
   bigfont: bigFontCompareMode,

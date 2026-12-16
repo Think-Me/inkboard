@@ -6,7 +6,7 @@ import type { Hono } from "hono";
 import { html, raw } from "hono/html";
 import { type Db, listDevices, getOwnDevice } from "../db.js";
 import { asDevice, syncGroup } from "../data/content.js";
-import { deviceName } from "./common.js";
+import { deviceName, opts } from "./common.js";
 import { getModeConfig, setModeConfig } from "../data/modeConfig.js";
 import { SCREENS } from "../frames.js";
 import { parseTodo, serializeTodo, type TodoGroup } from "../screens/todo.js";
@@ -164,7 +164,11 @@ export function todoRoutes(app: Hono, db: Db): void {
       title: "待办", nav: "todo",
       body: html`<style>${raw(CSS)}</style>
       <div class="head"><div><h1>待办</h1><p class="sub">正在编辑「${deviceName(db, dev)}」的清单${synced.length ? `（与 ${synced.map((d) => deviceName(db, d!)).join("、")} 同步，会一起更新）` : ""}。改动自动保存，屏幕下次刷新时更新。</p></div>
-        <span class="pill" id="status">已保存</span></div>
+        <div class="row" style="align-items:center"><span class="pill" id="status">已保存</span>
+          <form method="post" action="/admin/devices/${dev.mac}/pin" class="row" style="gap:6px">
+            <input type="hidden" name="mode" value="todo">
+            <select name="for" title="显示时长">${opts("3h", [["once", "显示一次"], ["1h", "1 小时"], ["3h", "3 小时"], ["today", "到今天结束"], ["forever", "直到取消"]])}</select>
+            <button class="primary">立即显示</button></form></div></div>
       ${devices.length > 1 ? html`<div class="row" style="margin-bottom:16px">${devices.map((d) => chip(`/todo?dev=${encodeURIComponent(d.mac)}`, deviceName(db, d), d.mac === dev.mac))}</div>` : ""}
       ${playing(dev.mac) ? "" : html`<div class="flash">这块屏的播放列表里还没有"待办作业"，<a href="/devices/${dev.mac}">到播放里添加</a>后才会显示。</div>`}
       <div class="cols">

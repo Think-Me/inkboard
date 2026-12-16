@@ -5,7 +5,10 @@ import type { Hono } from "hono";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Db } from "../db.js";
-import { listGateways, getGateway, setTodoItems, setHeartbeatSec } from "./db.js";
+import { getDevice, setSetting } from "../db.js";
+import { asDevice } from "../data/content.js";
+import { getSettings, saveSettings } from "../data/devices.js";
+import { listGateways, getGateway, setTodoItems, setHeartbeatSec, tagMac } from "./db.js";
 import { publishCommand, publishImage } from "./mqtt.js";
 import { renderCanvas, renderCanvasPng, measureItems, weatherDesc, renderTodo } from "./canvas.js";
 import { fetchWeather, renderWeather } from "./weather.js";
@@ -85,6 +88,14 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
     const dev = c.req.query("dev") || canvas.dev || "";
     const { w, h } = targetSize(db, gwId, dev);
     canvas.width = w; canvas.height = h; // 强制按目标屏尺寸，保证字节数匹配屏缓冲
+    // 保存画布到设备的 mode:freeform（供「自由排版」playlist 模式渲染）
+    const tag = getGateway(db, gwId)?.devices.find((d) => d.mac === dev || d.name === dev);
+    if (tag) {
+      const devMac = tagMac(gwId, tag.mac);
+      if (getDevice(db, devMac)) {
+        asDevice(devMac, () => setSetting(db, "mode:freeform", JSON.stringify(canvas)));
+      }
+    }
     const data = renderCanvas(canvas);
     const ok = await publishImage(gwId, dev, data, "canvas");
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);

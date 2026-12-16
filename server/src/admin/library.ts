@@ -13,7 +13,7 @@ import { pushTagFrame } from "../gateway/push.js";
 import { asDevice, syncGroup } from "../data/content.js";
 import { setPlace, type Place } from "../data/weather.js";
 import { loadedHolidayYears } from "../data/calendar.js";
-import { deviceName, formList, safeBack, withFlash } from "./common.js";
+import { deviceName, formList, safeBack, withFlash, opts } from "./common.js";
 import { messageRows, messageForm } from "./devices.js";
 import { page, ago, icon } from "./layout.js";
 import { userOf, listUsers } from "./auth.js";
@@ -71,6 +71,10 @@ export function libraryRoutes(app: Hono, db: Db, now: () => Date): void {
           <input type="text" name="title" placeholder="标题（可选）" maxlength="40"><button class="primary">上传</button><span id="upload-status" class="muted"></span></form>
       </section>
       <section class="card"><h2>各屏播放</h2>
+        ${listDevices(db).length ? html`<form method="post" action="/admin/photos-pin" class="row" style="margin:4px 0 14px">
+          <select name="mac">${listDevices(db).map((d) => html`<option value="${d.mac}">${deviceName(db, d)}</option>`)}</select>
+          <select name="for">${opts("3h", [["once", "显示一次"], ["1h", "1 小时"], ["3h", "3 小时"], ["today", "到今天结束"], ["forever", "直到取消"]])}</select>
+          <button class="primary">立即显示</button></form>` : ""}
         ${frames.length ? html`<div>${frames.map((f) => html`<div class="msg"><div class="body"><b>${deviceName(db, f.d)}</b>${f.synced ? html` <span class="pill acc">多屏同步</span>` : ""}
             <div class="meta">${describe(f.p)}</div></div><a class="btn" href="/devices/${f.d.mac}?tab=content#c-photo">设置</a></div>`)}</div>`
           : html`<p class="muted small">还没有屏在播放照片。到<a href="/modes#photo">布局库</a>里把"相框"加入某块屏的播放列表。</p>`}
@@ -102,6 +106,16 @@ export function libraryRoutes(app: Hono, db: Db, now: () => Date): void {
     }
   });
   app.post("/admin/photos/:id/delete", (c) => { deletePhoto(db, Number(c.req.param("id"))); return c.redirect("/photos"); });
+
+  // show the album (the screen's photo-frame settings) on one screen right now, for a while
+  app.post("/admin/photos-pin", async (c) => {
+    const b = await c.req.parseBody();
+    const d = getOwnDevice(db, String(b.mac ?? ""));
+    if (!d) return c.redirect("/photos");
+    saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: "photo", ...pinUntil(String(b.for ?? "3h"), now()) } });
+    pushTagFrame(db, d.mac); // a BLE tag shows the album immediately
+    return c.redirect(withFlash("/photos", `已推送到「${deviceName(db, d)}」`));
+  });
 
   // a screen's photo frame (and the screens synced with it)
   app.post("/admin/photo-settings", async (c) => {
@@ -145,7 +159,7 @@ export function libraryRoutes(app: Hono, db: Db, now: () => Date): void {
     const m = addMessage(db, one("from"), one("text"), now(), to.length && to.length < all.length ? to.map((d) => d.mac) : undefined);
     if (m && b.push) {
       for (const d of to.length ? to : all) {
-        saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: "messages", ...pinUntil("3h", now()) } });
+        saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: "messages", ...pinUntil(String(b.for ?? "3h"), now()) } });
         pushTagFrame(db, d.mac); // a BLE tag shows the message immediately
       }
     }

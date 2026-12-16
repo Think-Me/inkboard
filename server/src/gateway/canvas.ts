@@ -15,20 +15,24 @@ const inkOf = (c?: number): Ink => ((c ?? 0) & 3) as Ink;
 
 interface RichCell { ch: string; font: string; size: number; color: Ink }
 
-/** Renders a canvas JSON to the packed 2bpp frame the tag expects. */
-export function renderCanvas(c: CanvasDef, panel?: Panel): Uint8Array {
+/** Renders a canvas JSON onto an inkboard Canvas (for the freeform mode / previews). */
+export function renderCanvasObj(c: CanvasDef, panel?: Panel): Canvas {
   const p = panel ?? tagPanel(c.width, c.height);
   const cv = new Canvas(p.width, p.height, inkOf(c.background));
   for (const item of c.items) drawItem(cv, item);
-  return pack2bpp(cv, p);
+  return cv;
+}
+
+/** Renders a canvas JSON to the packed 2bpp frame the tag expects. */
+export function renderCanvas(c: CanvasDef, panel?: Panel): Uint8Array {
+  const p = panel ?? tagPanel(c.width, c.height);
+  return pack2bpp(renderCanvasObj(c, p), p);
 }
 
 /** PNG preview of a canvas (the editor's WYSIWYG). */
 export function renderCanvasPng(c: CanvasDef, scale = 1, panel?: Panel): Uint8Array {
   const p = panel ?? tagPanel(c.width, c.height);
-  const cv = new Canvas(p.width, p.height, inkOf(c.background));
-  for (const item of c.items) drawItem(cv, item);
-  return previewPng(cv, p, scale);
+  return previewPng(renderCanvasObj(c, p), p, scale);
 }
 
 function drawItem(cv: Canvas, item: CanvasItem): void {
