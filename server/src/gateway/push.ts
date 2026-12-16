@@ -3,10 +3,11 @@
 // /api/render), so content edits call this to make the change appear on the tag.
 import type { Db } from "../db.js";
 import { getDevice } from "../db.js";
-import { panelOf, canvasFor } from "../deviceFrame.js";
-import { pack2bpp } from "../render/pack.js";
+import { panelOf } from "../deviceFrame.js";
+import { pickMode } from "../data/devices.js";
 import { publishImage } from "./mqtt.js";
 import { setLastMode } from "./db.js";
+import { renderTagFrame } from "./tagRender.js";
 
 /** inkboard mode -> gateway content type (an informational tag for the gateway). */
 const CONTENT_TYPE: Record<string, string> = {
@@ -24,8 +25,9 @@ export async function pushTagFrame(db: Db, mac: string): Promise<boolean> {
   if (!d?.gateway_id) return false;
   const panel = panelOf(d);
   if (!panel) return false;
-  const { canvas, mode } = await canvasFor(db, d, panel, new Date());
-  const frame = pack2bpp(canvas, panel);
+  const { mode } = pickMode(db, d, new Date(), false);
+  // small-screen rendering: inkboard's layouts overflow on a 2.13" tag
+  const frame = await renderTagFrame(db, d, panel, mode);
   setLastMode(db, mac, mode); // remember what the tag shows, for the overview echo
   return publishImage(d.gateway_id, tagRawMac(mac), frame, CONTENT_TYPE[mode] ?? "canvas");
 }

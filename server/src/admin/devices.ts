@@ -6,7 +6,7 @@ import type { Context, Hono } from "hono";
 import { html, raw } from "hono/html";
 import { type Db, type Device, listDevices, getOwnDevice, unbindDevice, approveDevice, telemetry } from "../db.js";
 import { SCREENS } from "../frames.js";
-import { getSettings, sanitizeSettings, saveSettings, activeItems, pinUntil, type DeviceSettings, type PlaylistItem } from "../data/devices.js";
+import { getSettings, sanitizeSettings, saveSettings, activeItems, pinUntil, pickMode, type DeviceSettings, type PlaylistItem } from "../data/devices.js";
 import { listMessages, messagesFor } from "../data/messages.js";
 import { asDevice, syncGroup, setSync, layoutSyncId } from "../data/content.js";
 import { getModeConfig } from "../data/modeConfig.js";
@@ -18,7 +18,8 @@ import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
 import { pushTagFrame } from "../gateway/push.js";
 import { tagBatteryPercent } from "../gateway/db.js";
-import { previewPng } from "../render/pack.js";
+import { renderTagFrame } from "../gateway/tagRender.js";
+import { previewPng, unpack2bpp } from "../render/pack.js";
 import { ORIENTATIONS, isPortrait, screenLabel } from "../panels.js";
 
 /** Upright screens: a narrower preview frame. */
@@ -102,12 +103,20 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
 
   // ── preview of what a device shows now ──
   app.get("/preview/device/:file", async (c) => {
-    const mac = /^([0-9A-Fa-f:]+)\.png$/.exec(c.req.param("file"))?.[1];
+    const f = c.req.param("file");
+    const mac = f?.endsWith(".png") ? f.slice(0, -4) : undefined;
     const d = mac ? getOwnDevice(db, mac) : undefined;
     const panel = d && panelOf(d);
     if (!d || !panel) return c.notFound();
     const scale = Math.min(3, Math.max(1, Number(c.req.query("scale") ?? (panel.width < 600 ? 2 : 1)) | 0));
-    const { canvas } = await canvasFor(db, d, panel, now());
+    let canvas;
+    if (d.gateway_id) {
+      // echo the mode actually pushed to the tag (same as 正在播放), not its playlist
+      const mode = d.last_mode ?? pickMode(db, d, now(), false).mode;
+      canvas = unpack2bpp(await renderTagFrame(db, d, panel, mode), panel);
+    } else {
+      ({ canvas } = await canvasFor(db, d, panel, now()));
+    }
     return c.body(previewPng(canvas, panel, scale) as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
   });
 
@@ -304,9 +313,9 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
         <section class="card"><h2>刷新时间</h2>
           <div class="row"><span>白天</span><select name="dayStartHour">${hours(s.schedule.dayStartHour, 0, 23)}</select> 到
             <select name="dayEndHour">${hours(s.schedule.dayEndHour, 1, 24)}</select> 每
-            <select name="dayMinutes">${opts(String(s.schedule.dayMinutes), [["10", "10"], ["15", "15"], ["20", "20"], ["30", "30"], ["60", "60"], ["120", "120"]])}</select> 分钟</div>
+            <select name="dayMinutes">${opts(String(s.schedule.dayMinutes), [["0", "不刷新"], ["10", "10"], ["15", "15"], ["20", "20"], ["30", "30"], ["60", "60"], ["120", "120"]])}</select> 分钟</div>
           <div class="row" style="margin-top:10px"><span>夜间每</span>
-            <select name="nightMinutes">${opts(String(s.schedule.nightMinutes), [["30", "30 分钟"], ["60", "1 小时"], ["120", "2 小时"], ["180", "3 小时"], ["360", "6 小时"]])}</select></div>
+            <select name="nightMinutes">${opts(String(s.schedule.nightMinutes), [["0", "不刷新"], ["30", "30 分钟"], ["60", "1 小时"], ["120", "2 小时"], ["180", "3 小时"], ["360", "6 小时"]])}</select></div>
           <p class="muted small" style="margin-bottom:0">刷新越少越省电。日历、日期牌一天只变一次，夜间间隔可以调长。</p>
         </section>
         <div><button class="primary">保存播放设置</button></div>

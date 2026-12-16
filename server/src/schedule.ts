@@ -21,6 +21,11 @@ function nextBoundary(now: Date, s: Schedule): { minutesOfDay: number; next: num
   const dayEnd = s.dayEndHour * 60;
   const isDay = minutesOfDay >= dayStart && minutesOfDay < dayEnd;
   const step = isDay ? s.dayMinutes : s.nightMinutes;
+  if (step <= 0) {
+    // 不刷新：睡到本时段结束（白天→夜间开始，夜间→白天开始）
+    const boundary = isDay ? dayEnd : (minutesOfDay < dayStart ? dayStart : dayStart + 24 * 60);
+    return { minutesOfDay, next: boundary };
+  }
   let next = (Math.floor(minutesOfDay / step) + 1) * step;
   if (!isDay) {
     // Next day-window start, today or tomorrow.

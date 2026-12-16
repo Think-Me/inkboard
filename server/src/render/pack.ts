@@ -2,7 +2,7 @@
 import { deflateSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { type Panel, Ink, effectiveInk } from "../panels.js";
-import type { Canvas } from "./canvas.js";
+import { Canvas } from "./canvas.js";
 
 /**
  * Raw 2bpp frame as the firmware expects it: row-major, top to bottom, 4 pixels per
@@ -18,6 +18,22 @@ export function pack2bpp(canvas: Canvas, panel: Panel): Uint8Array {
     out[o] = (code[px[i]] << 6) | (code[px[i + 1]] << 4) | (code[px[i + 2]] << 2) | code[px[i + 3]];
   }
   return out;
+}
+
+/** Rebuilds a Canvas from a packed 2bpp frame (inverse of pack2bpp), for previews. */
+export function unpack2bpp(frame: Uint8Array, panel: Panel): Canvas {
+  const cv = new Canvas(panel.width, panel.height, Ink.White);
+  const inkByCode: Record<number, Ink> = {};
+  panel.codes.forEach((code, ink) => { inkByCode[code] = ink as Ink; });
+  const n = cv.width * cv.height;
+  for (let i = 0, o = 0; i < n && o < frame.length; i += 4, o++) {
+    const b = frame[o];
+    cv.px[i] = inkByCode[(b >> 6) & 3] ?? Ink.White;
+    cv.px[i + 1] = inkByCode[(b >> 4) & 3] ?? Ink.White;
+    cv.px[i + 2] = inkByCode[(b >> 2) & 3] ?? Ink.White;
+    cv.px[i + 3] = inkByCode[b & 3] ?? Ink.White;
+  }
+  return cv;
 }
 
 /** 1-bit BMP (bottom-up, white = 1) for black/white firmware. Any non-white ink is black. */

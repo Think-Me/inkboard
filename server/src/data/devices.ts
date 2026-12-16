@@ -92,8 +92,11 @@ export function sanitizeSettings(s: Partial<DeviceSettings>, base: DeviceSetting
     sc.dayStartHour = n(s.schedule.dayStartHour, sc.dayStartHour, 0, 23);
     sc.dayEndHour = n(s.schedule.dayEndHour, sc.dayEndHour, 1, 24);
     if (sc.dayEndHour <= sc.dayStartHour) sc.dayEndHour = Math.min(24, sc.dayStartHour + 1);
-    sc.dayMinutes = n(s.schedule.dayMinutes, sc.dayMinutes, 10, 240);
-    sc.nightMinutes = n(s.schedule.nightMinutes, sc.nightMinutes, 10, 1440);
+    // 0 = 不刷新; any other value is clamped into the allowed refresh interval
+    const refresh = (v: unknown, d: number, lo: number, hi: number) =>
+      (v === 0 || v === "0") ? 0 : n(v, d, lo, hi);
+    sc.dayMinutes = refresh(s.schedule.dayMinutes, sc.dayMinutes, 10, 240);
+    sc.nightMinutes = refresh(s.schedule.nightMinutes, sc.nightMinutes, 10, 1440);
     out.schedule = sc;
   }
   if (s.order === "sequence" || s.order === "random" || s.order === "single") out.order = s.order;
