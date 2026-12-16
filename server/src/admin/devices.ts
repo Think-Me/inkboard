@@ -233,8 +233,12 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     if (!d) return c.notFound();
     const b = await c.req.parseBody();
     const mode = String(b.mode ?? "");
-    if (SCREENS[mode]) saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode, ...pinUntil(String(b.for ?? "once"), now()) } });
-    return c.redirect(safeBack(b.back, withFlash(`/devices/${d.mac}`, `下次刷新时显示「${modeName(mode)}」`)));
+    if (SCREENS[mode]) {
+      saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode, ...pinUntil(String(b.for ?? "once"), now()) } });
+      if (String(b.act ?? "") === "now") pushTagFrame(db, d.mac); // a BLE tag shows it immediately
+    }
+    const msg = String(b.act ?? "") === "now" ? `已立即显示「${modeName(mode)}」` : `下次刷新时显示「${modeName(mode)}」`;
+    return c.redirect(safeBack(b.back, withFlash(`/devices/${d.mac}`, msg)));
   });
 
   app.post("/admin/devices/:mac/unpin", (c) => {
@@ -282,7 +286,8 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
         <form method="post" action="/admin/devices/${d.mac}/pin" class="row" style="margin-top:14px">
           <select name="mode">${modeOpts(s.pin?.mode ?? "messages")}</select>
           <select name="for">${opts("once", [["once", "显示一次"], ["1h", "1 小时"], ["3h", "3 小时"], ["today", "到今天结束"], ["forever", "直到取消"]])}</select>
-          <button>临时显示</button></form>
+          <button name="act" value="pin">临时显示</button>
+          <button name="act" value="now" class="primary">立即显示</button></form>
         <p class="muted small" style="margin-bottom:0">屏幕在休眠，改动在它下次醒来（定时或按 RESET）时生效。</p>
       </section>
       <form method="post" action="/admin/devices/${d.mac}" class="stack">
