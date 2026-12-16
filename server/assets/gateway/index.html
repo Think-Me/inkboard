@@ -69,7 +69,7 @@ h2,h3,h4{margin:0}
 .editor-page{height:100dvh;display:flex;flex-direction:column;overflow:hidden}
 .ed-header{background:var(--surface);border-bottom:1px solid var(--line);flex:none}
 .lab-toolbar{display:flex;flex-direction:column;align-items:stretch;gap:0;overflow:visible}
-.lab-toolbar-row{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-height:45px;padding:5px 10px;flex:none}
+.lab-toolbar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:45px;padding:5px 10px;flex:none}
 .lab-toolbar-options{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 10px;min-height:42px}
 .ed-head-title{font-size:15px;font-weight:700;line-height:1.2}
 .ed-head-sub{color:var(--muted);font-size:11px;margin-top:2px}
@@ -353,7 +353,7 @@ async function renderDetail(id,devParam){
         <button class="btn" onclick="location.hash='#/'">← 返回模板</button>
         <select id="devSel" class="btn" onchange="switchDevice(this.value)" title="选择目标墨水屏">
           ${devices.map(d=>`<option value="${d.mac||d.name}" ${((d.mac||d.name)===defDev)?'selected':''}>${d.name}${d.w&&d.h?` (${d.w}×${d.h})`:''}</option>`).join('')||'<option>无设备</option>'}</select>
-        <div><div class="ed-head-title">专注清单</div>
+        <div style="flex:none"><div class="ed-head-title">专注清单</div>
           <div class="ed-head-sub" id="headSub">${ED.canvas.width} × ${ED.canvas.height} · 四色 · 静态页面 · ${g.id}</div></div>
         <div class="spacer"></div>
         <button class="btn" onclick="confirmNativeLayout('calendar')" title="切换到设备原生日历布局">📅 原生日历</button>
