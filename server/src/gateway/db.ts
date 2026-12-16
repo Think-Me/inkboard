@@ -104,3 +104,13 @@ export function upsertTagDevice(db: Db, gwId: string, tag: TagDevice): string {
 export function setLastMode(db: Db, mac: string, mode: string): void {
   db.prepare("UPDATE device SET last_mode = ? WHERE mac = ?").run(mode, mac);
 }
+
+/**
+ * Deletes a gateway and the tags registered under it. A tag's device record carries the
+ * gateway in its synthetic MAC (`tag:{gw}:{raw}`), so the same physical tag connected to
+ * another (online) gateway has its own record and is left untouched.
+ */
+export function deleteGateway(db: Db, id: string): void {
+  db.prepare("DELETE FROM device WHERE gateway_id = ?").run(id);
+  db.prepare("DELETE FROM gateway WHERE id = ?").run(id);
+}
