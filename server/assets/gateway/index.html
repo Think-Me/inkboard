@@ -44,18 +44,26 @@ h2,h3,h4{margin:0}
 .btn.icon{padding:6px 8px;font-size:13px}
 
 /* ============ 列表页 ============ */
-.list-wrap{max-width:880px;margin:24px auto;padding:0 16px}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:12px}
-.gw-item{cursor:pointer}.gw-item:hover{border-color:var(--accent)}
-.gw-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
-.gw-name{font-weight:600}
-.gw-hb{margin-top:10px;display:flex;align-items:center;gap:6px}
-.gw-devices{margin-top:10px}
+.list-wrap{max-width:1080px;margin:24px auto;padding:0 16px}
+.gw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:16px;align-items:stretch}
+.gw-grid .card{margin-bottom:0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
+.gw-card{display:flex;flex-direction:column;gap:12px}
+.gw-top{display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer}
+.gw-name{font-weight:600;font-size:14px}
+.gw-hb{display:flex;align-items:center;gap:8px}
+.gw-hb select{flex:1;min-width:0;max-width:110px;padding:5px 8px;min-height:30px;font-size:12px}
+.gw-devices{display:flex;flex-direction:column;gap:6px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 .on{background:#22c55e}.off{background:#9ca3af}
-.dev{background:var(--surface-soft);border-radius:5px;padding:7px 10px;margin:4px 0;display:flex;justify-content:space-between;align-items:center;gap:8px}
-.dev-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dev-mac{flex:none;font-size:11px}
+.dev{background:var(--surface-soft);border:1px solid transparent;border-radius:8px;padding:8px 10px;
+  display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;
+  font:inherit;color:var(--ink);text-align:left;font-size:12px}
+.dev:hover{border-color:var(--accent);background:var(--surface)}
+.dev-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:5px}
+.dev-name em{font-style:normal;color:var(--muted);font-size:11px}
+.dev-mac{flex:none;font-size:11px;color:var(--muted)}
+.small{font-size:12px}
 
 /* ============ 编辑器骨架 ============ */
 .editor-page{height:100dvh;display:flex;flex-direction:column;overflow:hidden}
@@ -274,19 +282,19 @@ function sizeOptions(fontId,cur){
 /* ============ 列表页 ============ */
 async function renderList(){
   let gws;try{gws=await api('/api/gateways')}catch(e){app.innerHTML=`<div class="list-wrap"><div class="card">加载失败：${e}</div></div>`;return}
-  app.innerHTML=`<div class="list-wrap">${gws.length?gws.map(g=>{
+  app.innerHTML=`<div class="list-wrap">${gws.length?`<div class="gw-grid">${gws.map(g=>{
     const ds=g.devices||[],cur=g.heartbeat_sec||5;
-    return `<div class="card gw-item" onclick="location.hash='#/gw/${g.id}'">
-      <div class="gw-top">
+    return `<div class="card gw-card">
+      <div class="gw-top" onclick="location.hash='#/gw/${g.id}'" title="进入网关编辑器">
         <span class="gw-name"><span class="dot ${dotCls(g.online)}"></span>${g.id}</span>
-        <span class="muted">${g.online?'在线':'离线'} · ${ds.length} 块墨水屏</span></div>
-      <div class="gw-hb" onclick="event.stopPropagation()">
-        <span class="muted">心跳间隔</span>
-        <select style="width:90px" onchange="setHeartbeat('${g.id}',this.value)">
+        <span class="muted small">${g.online?'在线':'离线'}</span></div>
+      <div class="gw-hb">
+        <span class="muted small">心跳</span>
+        <select onchange="setHeartbeat('${g.id}',this.value)" title="心跳间隔（秒）">
           ${[3,5,10,15,30].map(s=>`<option value="${s}" ${cur===s?'selected':''}>${s} 秒</option>`).join('')}</select>
-        <span class="hint">（越短越实时）</span></div>
-      <div class="gw-devices">${ds.map(d=>`<div class="dev"><span class="dev-name">🖥 ${d.name}${d.w&&d.h?` · ${d.w}×${d.h}`:''}</span><span class="muted dev-mac">${shortMac(d.mac)}</span></div>`).join('')||'<div class="muted">无墨水屏</div>'}</div>
-    </div>`}).join(''):'<div class="card muted">暂无网关，等待网关上线…</div>'}</div>`;
+        <span class="muted small">${ds.length} 块屏</span></div>
+      <div class="gw-devices">${ds.map(d=>`<button class="dev" onclick="location.hash='#/gw/${g.id}?dev=${encodeURIComponent(d.mac||d.name)}'" title="编辑这块屏"><span class="dev-name">🖥 ${d.name}${d.w&&d.h?` <em>${d.w}×${d.h}</em>`:''}</span><span class="dev-mac">${shortMac(d.mac)}</span></button>`).join('')||'<div class="muted small">无墨水屏</div>'}</div>
+    </div>`}).join('')}</div>`:'<div class="card muted">暂无网关，等待网关上线…</div>'}</div>`;
 }
 async function setHeartbeat(id,sec){try{await api('/api/gateways/'+id+'/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'set_hb',sec:+sec})});toast(`心跳已设为 ${sec} 秒`)}catch(e){toast('设置失败：'+e)}}
 
@@ -316,6 +324,7 @@ function switchDevice(dev){
   if(!ED||dev===ED.dev)return;
   try{localStorage.setItem(canvasKey(ED.gw,ED.dev),snapshot())}catch(e){}
   ED.dev=dev;
+  try{localStorage.setItem('inktag_last_dev_'+ED.gw,dev)}catch(e){}
   const d=(ED.devices||[]).find(x=>(x.mac||x.name)===dev);
   let loaded=false;
   try{const sv=localStorage.getItem(canvasKey(ED.gw,dev));if(sv){ED.canvas=JSON.parse(sv);loaded=true}}catch(e){}
@@ -325,15 +334,18 @@ function switchDevice(dev){
   ED.sel=[];renderAll();toast('已切换到 '+(d?.name||dev));
 }
 
-async function renderDetail(id){
+async function renderDetail(id,devParam){
   let g;try{g=await api('/api/gateways/'+id)}catch(e){
     app.innerHTML='<div class="list-wrap"><div class="card muted">网关不存在或已离线，等待上线…</div></div>';
-    if(location.hash==='#/gw/'+id)setTimeout(()=>{if(location.hash==='#/gw/'+id)renderDetail(id)},3000);return}
+    if(location.hash.startsWith('#/gw/'))setTimeout(()=>{if(location.hash.startsWith('#/gw/'))route()},3000);return}
   const devices=g.devices||[];
-  const def=devices[0]||null;
+  // 目标屏：URL ?dev= 优先，其次上次选中的屏，最后第一个
+  const lastDev=devParam||localStorage.getItem('inktag_last_dev_'+id)||'';
+  const def=devices.find(x=>(x.mac||x.name)===lastDev)||devices[0]||null;
   const defDev=def?(def.mac||def.name):'';
   ED={gw:id,dev:defDev,devices,canvas:newCanvas(def?.w,def?.h),sel:[],tool:'select',guideX:[],guideY:[],drawColor:0,drawSize:2,theme:'light'};
   try{const sv=localStorage.getItem(canvasKey(id,defDev));if(sv)ED.canvas=JSON.parse(sv)}catch(e){}
+  try{localStorage.setItem('inktag_last_dev_'+id,defDev)}catch(e){}
   app.innerHTML=`
   <div class="editor-page">
     <div class="ed-header"><div class="lab-toolbar">
@@ -1464,7 +1476,12 @@ function delWork(kind,id){const a=loadWorks(kind).filter(x=>x.id!==id);
   localStorage.setItem(worksKey(kind),JSON.stringify(a));openLibrary(kind)}
 
 async function route(){await loadFonts();const h=location.hash;
-  if(h.startsWith('#/gw/'))await renderDetail(decodeURIComponent(h.slice(5)));else await renderList()}
+  if(h.startsWith('#/gw/')){
+    const path=h.slice(5),q=path.indexOf('?');
+    const id=decodeURIComponent(q>=0?path.slice(0,q):path);
+    const dev=q>=0?decodeURIComponent(new URLSearchParams(path.slice(q+1)).get('dev')||''):'';
+    await renderDetail(id,dev);
+  }else await renderList()}
 window.addEventListener('hashchange',route);
 route();
 </script>
