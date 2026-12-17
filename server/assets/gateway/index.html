@@ -1429,6 +1429,30 @@ function delAsset(id){const a=loadAssets().filter(x=>x.id!==id);saveAssets(a);re
 /* ============ 作品库 / 模板库 ============ */
 function worksKey(kind){return kind==='template'?'inktag_templates':'inktag_works'}
 function loadWorks(kind){try{return JSON.parse(localStorage.getItem(worksKey(kind))||'[]')}catch(e){return[]}}
+/* 内置预置模板（服务端），按目标屏尺寸缩放后加载为独立画布 */
+let PRESETS=null;
+async function loadPresets(){if(PRESETS)return PRESETS;try{PRESETS=(await api('/api/canvas/presets')).presets||[]}catch(e){PRESETS=[]}return PRESETS}
+function sizeLabel(p){return p.size==='2.13'?'inktag 2.13 寸':'inktag 4.2 寸'}
+function fitCanvas(src,W,H){
+  const c=JSON.parse(JSON.stringify(src));const sx=W/(src.width||250),sy=H/(src.height||122),k=Math.min(sx,sy);
+  c.width=W;c.height=H;delete c.dev;
+  (c.items||[]).forEach(it=>{
+    if(it.x!=null)it.x=Math.round(it.x*sx);
+    if(it.y!=null)it.y=Math.round(it.y*sy);
+    if(it.w!=null)it.w=Math.max(4,Math.round(it.w*sx));
+    if(it.h!=null)it.h=Math.max(2,Math.round(it.h*sy));
+    if(it.size!=null)it.size=Math.max(6,Math.round(it.size*k));
+    if(it.points)it.points=it.points.map(([x,y])=>[Math.round(x*sx),Math.round(y*sy)]);
+  });
+  return c;
+}
+function loadPreset(id){
+  const p=(PRESETS||[]).find(x=>x.id===id);if(!p)return;
+  pushUndo();ED.canvas=fitCanvas(p.canvas,ED.canvas.width||250,ED.canvas.height||122);
+  ED.canvas.name=p.name;ED.sel=[];
+  const d=document.getElementById('libDlg');if(d)d.remove();
+  renderAll();toast('已加载模板：'+p.name+'（'+sizeLabel(p)+'）');
+}
 function saveWorkAs(kind){
   const title=kind==='template'?'模板名称':'页面名称';
   const d=document.createElement('div');d.className='dialog-backdrop';d.id='saveDlg';
@@ -1450,13 +1474,23 @@ function doSaveWorkAs(kind){
   try{localStorage.setItem(worksKey(kind),JSON.stringify(a));toast(`${kind==='template'?'模板':'页面'}已保存`)}catch(e){toast('保存失败：存储空间不足')}
   document.getElementById('saveDlg')?.remove();
 }
-function openLibrary(kind){
+async function openLibrary(kind){
   const d=document.createElement('div');d.className='dialog-backdrop';d.id='libDlg';
   const a=loadWorks(kind);
-  d.innerHTML=`<div class="lab-dialog" style="min-width:min(520px,92vw)"><header>
-    <h2>${kind==='template'?'我的模板':'我的页面'}</h2>
+  let built='';
+  if(kind==='template'){
+    const ps=await loadPresets();
+    built=`<div class="hint" style="margin:2px 0 6px">内置模板（适配 inktag 2.13 / 4.2 寸，点击加载后可编辑、下发）：</div>
+      <div class="lib-list" style="max-height:38vh;overflow:auto">${ps.map(p=>`<div class="lib-item">
+        <span class="pill" style="flex:none">${sizeLabel(p)}</span>
+        <span class="nm">${p.name}</span>
+        <button onclick="loadPreset('${p.id}')">加载</button></div>`).join('')||'<div class="hint">暂无内置模板</div>'}</div>
+      <div class="hint" style="margin:12px 0 6px">我的模板（仅保存在本机浏览器）：</div>`;
+  }
+  d.innerHTML=`<div class="lab-dialog" style="min-width:min(560px,92vw)"><header>
+    <h2>${kind==='template'?'模板库':'我的页面'}</h2>
     <button class="btn" onclick="document.getElementById('libDlg').remove()">关闭</button></header>
-    <div class="hint" style="margin-bottom:10px">仅保存到本机浏览器，不上传设备。</div>
+    ${built}
     <div class="lib-list">${a.map(w=>`<div class="lib-item">
       <span class="nm">${w.name}</span><span class="muted">${new Date(w.time).toLocaleDateString()}</span>
       <button onclick="loadWork('${kind}',${w.id})">打开</button>

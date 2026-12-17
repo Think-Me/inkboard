@@ -15,6 +15,7 @@ import { fetchWeather, renderWeather } from "./weather.js";
 import { processImage } from "./image.js";
 import { targetSize } from "./screen_specs.js";
 import { tagPanel } from "./panel.js";
+import { PRESET_TEMPLATES } from "./presets.js";
 import { type Canvas as CanvasDef, type TodoItem } from "./types.js";
 
 const FONT_LIST = [
@@ -39,6 +40,9 @@ export function gatewayApiRoutes(app: Hono, db: Db): void {
   });
 
   app.get("/api/fonts", (c) => c.json({ fonts: FONT_LIST }));
+
+  // Built-in canvas presets (InkTag templates for 2.13" / 4.2" tags).
+  app.get("/api/canvas/presets", (c) => c.json({ presets: PRESET_TEMPLATES }));
 
   app.get("/api/gateways", (c) => c.json(listGateways(db)));
 

@@ -12,6 +12,9 @@ import { panelOf } from "../deviceFrame.js";
 import { page } from "./layout.js";
 import { DEV_ONLY, deviceName, opts, screenChecks, formList, safeBack, withFlash } from "./common.js";
 
+/** Which family of screen a layout belongs to, shown as a pill on the layout card. */
+const screenTag = (id: string): string => id === "freeform" ? "inktag 2.13 / 4.2 寸" : "inkboard 7.5 寸";
+
 export function modesRoutes(app: Hono, db: Db, now: () => Date): void {
   /** The user's screens named in a form field. */
   const screens = (b: Record<string, unknown>, k: string) => formList(b, k).map((m) => getOwnDevice(db, m)).filter((d): d is Device => !!d);
@@ -77,7 +80,7 @@ export function modesRoutes(app: Hono, db: Db, now: () => Date): void {
       const pick = (checked: (mac: string) => boolean) => devices.length > 1 ? html`<div style="margin-bottom:8px">${screenChecks(db, "mac", checked)}</div>`
         : html`<input type="hidden" name="mac" value="${devices[0].mac}">`;
       return html`<section class="card" id="${id}">
-        <div class="spread"><h2 style="margin:0">${s.name}</h2><span class="row">${upright && !s.portrait ? html`<span class="pill warn">竖版制作中</span>` : ""}${on.length ? html`<span class="pill ok">${on.map((d) => deviceName(db, d)).join("、")}</span>` : ""}</span></div>
+        <div class="spread"><h2 style="margin:0">${s.name}</h2><span class="row"><span class="pill" title="适配的屏幕">${screenTag(id)}</span>${upright && !s.portrait ? html`<span class="pill warn">竖版制作中</span>` : ""}${on.length ? html`<span class="pill ok">${on.map((d) => deviceName(db, d)).join("、")}</span>` : ""}</span></div>
         ${s.description ? html`<p class="muted small" style="margin:2px 0 12px">${s.description}</p>` : ""}
         <a href="/preview/${previewPanel}.png?screen=${id}${oq}" target="_blank" class="screen${upright ? " tall" : ""}" style="display:block"><img class="preview" loading="lazy" src="/preview/${previewPanel}.png?screen=${id}${oq}" alt="${s.name} 预览"></a>
         ${devices.length ? html`<details style="margin-top:12px"><summary>加入屏幕的播放列表</summary>
