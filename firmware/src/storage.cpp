@@ -18,6 +18,9 @@ int    cfgSleepMin;
 String cfgConfigJson;
 String cfgDeviceToken;
 String cfgPendingPairCode;
+#if defined(INK_GATEWAY)
+bool   cfgGatewayMode = false;
+#endif
 
 // ── Multi-WiFi credential list (in-memory, mirrors NVS) ─────
 static String g_wifiSsids[MAX_WIFI_NETWORKS];
@@ -93,6 +96,9 @@ void loadConfig() {
     cfgConfigJson   = prefs.isKey("config_json") ? prefs.getString("config_json", "") : "";  // (no error log when unset)
     cfgDeviceToken  = prefs.getString("device_token", "");
     cfgPendingPairCode = prefs.isKey("pair_code") ? prefs.getString("pair_code", "") : "";
+#if defined(INK_GATEWAY)
+    cfgGatewayMode  = prefs.getBool("gw_mode", false);
+#endif
 
     // ── Load multi-WiFi list ────────────────────────────────
     int wifiN = prefs.getInt("wifi_n", -1);
@@ -329,3 +335,12 @@ void clearPendingPairCode() {
     prefs.end();
     cfgPendingPairCode = "";
 }
+
+#if defined(INK_GATEWAY)
+void saveGatewayMode(bool enabled) {
+    prefs.begin("inksight", false);
+    prefs.putBool("gw_mode", enabled);
+    prefs.end();
+    cfgGatewayMode = enabled;
+}
+#endif

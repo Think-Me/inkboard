@@ -28,6 +28,11 @@
 #include "network.h"
 #include "storage.h"
 #include "portal.h"
+#include "ota.h"
+#include "ota_webui.h"
+#if defined(INK_GATEWAY)
+#include "gateway/gateway.h"
+#endif
 
 #if !VOICE_ONLY_BUILD
 #include "epd_driver.h"
@@ -1252,6 +1257,18 @@ void setup() {
         return;
     }
 
+#if defined(OTA_WEBUI)
+    // STA-mode firmware upload on :8080 (always up in gateway mode / USB power).
+    startOtaWebUI();
+#endif
+
+#if defined(INK_GATEWAY)
+    if (cfgGatewayMode) {
+        Serial.println("[GW] Gateway mode enabled (USB power recommended)");
+        gateway_start();
+    }
+#endif
+
 #if AUTO_BOOT_AI_CHAT && defined(BOARD_HAS_AUDIO)
     Serial.println("[AI CHAT] Auto boot enabled, entering conversation mode");
     ledFeedback("ack");
@@ -1395,6 +1412,12 @@ void setup() {
 // ═════════════════════════════════════════════════════════════
 
 void loop() {
+#if defined(OTA_WEBUI)
+    handleOtaWebUI();  // :8080 STA firmware upload — poll every loop
+#endif
+#if defined(INK_GATEWAY)
+    gateway_pump();    // BLE duty-cycle scan + reconnect cleanup
+#endif
     if (ctx.state == DeviceState::PORTAL) {
         handlePortalClients();
         checkPortalTimeout();
@@ -1667,6 +1690,18 @@ static void enterDeepSleep(int minutes, bool force) {
 }
 
 static void enterDeepSleepSeconds(uint32_t seconds, bool force) {
+#if defined(OTA_WEBUI)
+    if (!force && g_otaMode) {
+        Serial.println("[OTA] Upload active, skipping deep sleep");
+        return;
+    }
+#endif
+#if defined(INK_GATEWAY)
+    if (!force && cfgGatewayMode) {
+        Serial.println("[GW] Gateway mode active, skipping deep sleep");
+        return;
+    }
+#endif
     if (!force && (focusListening || alwaysActive)) {
         Serial.println(focusListening
                        ? "[FOCUS] Focus listening enabled, skipping deep sleep"

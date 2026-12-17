@@ -1,0 +1,274 @@
+// Minimal MQTT 3.1.1 client over Arduino WiFiClient for the ink-gateway.
+// Only what the gateway needs: CONNECT (user/pass), SUBSCRIBE, PUBLISH QoS0,
+// PINGREQ. The command/JSON logic is ported from m61/ink-gateway/mqtt_client.c.
+#include <Arduino.h>
+#include <WiFi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "mqtt_client.h"
+#include "ble_central.h"
+#include "ink_protocol.h"
+#include "render.h"
+#include "gateway_hal.h"
+
+static WiFiClient mqttTcp;
+static bool mqttConnected = false;
+static volatile uint32_t g_heartbeat_sec = 5;
+static char g_img_b64[1024];
+static uint8_t g_img_raw[800];
+
+extern int hb_cfg_load(uint32_t* sec);
+extern int hb_cfg_save(uint32_t sec);
+extern int wifi_is_ready(void);
+
+// ---------------- MQTT packet helpers ----------------
+static void mqtt_send(const uint8_t* data, size_t len) {
+    mqttTcp.write(data, len);
+    mqttTcp.flush();
+}
+static uint16_t mqtt_encode_len(uint8_t* buf, size_t len) {
+    uint16_t n = 0;
+    do {
+        uint8_t digit = len % 128;
+        len /= 128;
+        if (len) digit |= 0x80;
+        buf[n++] = digit;
+    } while (len);
+    return n;
+}
+static void pub_raw(const char* topic, const char* payload) {
+    if (!mqttConnected || !mqttTcp.connected()) return;
+    size_t tl = strlen(topic), pl = strlen(payload);
+    uint8_t hdr[5];
+    hdr[0] = 0x30; // PUBLISH QoS0
+    uint16_t rlen = mqtt_encode_len(hdr + 1, 2 + tl + pl);
+    uint8_t rem[2 + 512]; // topic len (2) + topic; payload written separately
+    if (2 + tl > sizeof(rem)) return;
+    rem[0] = (tl >> 8) & 0xFF; rem[1] = tl & 0xFF;
+    memcpy(rem + 2, topic, tl);
+    mqtt_send(hdr, 1 + rlen);
+    mqtt_send(rem, 2 + tl);
+    mqtt_send((const uint8_t*)payload, pl);
+}
+static void mqtt_connect_packet() {
+    String cid = String("inkgw-") + MQTT_GW_ID;
+    size_t clen = cid.length(), ulen = strlen(MQTT_USER), plen = strlen(MQTT_PASS);
+    size_t payloadLen = 2 + clen + 2 + ulen + 2 + plen;
+    uint8_t variable[16];
+    size_t vlen = 0;
+    variable[vlen++] = 0x00; variable[vlen++] = 0x04; // MQTT 3.1.1
+    variable[vlen++] = 0x02; // CONNECT flags: clean session + user/pass
+    variable[vlen++] = 0x00; variable[vlen++] = 0x3C; // keepalive 60s
+    variable[vlen++] = (clen >> 8) & 0xFF; variable[vlen++] = clen & 0xFF;
+    memcpy(variable + vlen, cid.c_str(), clen); vlen += clen;
+    variable[vlen++] = (ulen >> 8) & 0xFF; variable[vlen++] = ulen & 0xFF;
+    memcpy(variable + vlen, MQTT_USER, ulen); vlen += ulen;
+    variable[vlen++] = (plen >> 8) & 0xFF; variable[vlen++] = plen & 0xFF;
+    memcpy(variable + vlen, MQTT_PASS, plen); vlen += plen;
+    uint8_t hdr[5];
+    hdr[0] = 0x10;
+    uint16_t rlen = mqtt_encode_len(hdr + 1, vlen);
+    mqtt_send(hdr, 1 + rlen);
+    mqtt_send(variable, vlen);
+}
+static void mqtt_subscribe_packet() {
+    const char* topic = MQTT_TOPIC_CMD;
+    size_t tl = strlen(topic);
+    uint8_t pkt[64];
+    size_t n = 0;
+    pkt[n++] = 0x82; // SUBSCRIBE QoS0
+    pkt[n++] = 2 + 2 + tl + 1; // remaining len (pid + topiclen + topic + qos)
+    pkt[n++] = 0x00; pkt[n++] = 0x01; // packet id
+    pkt[n++] = (tl >> 8) & 0xFF; pkt[n++] = tl & 0xFF;
+    memcpy(pkt + n, topic, tl); n += tl;
+    pkt[n++] = 0x00; // QoS0
+    mqtt_send(pkt, n);
+}
+static void mqtt_ping() { uint8_t p[2] = {0xC0, 0x00}; mqtt_send(p, 2); }
+
+// ---------------- JSON / base64 (ported verbatim) ----------------
+static int json_str(const char* json, const char* key, char* out, int out_max) {
+    char full[40]; const char *p, *s, *e;
+    snprintf(full, sizeof(full), "\"%s\":", key);
+    p = strstr(json, full); if (!p) return -1;
+    p += strlen(full); if (*p != '"') return -1;
+    s = p + 1; e = strchr(s, '"'); if (!e) return -1;
+    int nn = (int)(e - s); if (nn > out_max - 1) nn = out_max - 1;
+    memcpy(out, s, nn); out[nn] = '\0'; return 0;
+}
+static int b64_decode(const char* in, uint8_t* out, int out_max) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    int len = (int)strlen(in), val = 0, bits = 0, j = 0;
+    for (int i = 0; i < len; i++) {
+        char c = in[i]; if (c == '=') break;
+        const char* p = strchr(tbl, c); if (!p) continue;
+        val = (val << 6) | (int)(p - tbl); bits += 6;
+        if (bits >= 8) { bits -= 8; if (j >= out_max) return -1; out[j++] = (uint8_t)((val >> bits) & 0xFF); }
+    }
+    return j;
+}
+
+static void handle_command(const char* msg, int len) {
+    static char buf[2048];
+    char cmd[32] = "", arg[128] = "", dev[64] = "";
+    uint8_t slot;
+    if (len > (int)sizeof(buf) - 1) len = sizeof(buf) - 1;
+    memcpy(buf, msg, len); buf[len] = '\0';
+    if (json_str(buf, "cmd", cmd, sizeof(cmd)) != 0) { LOG_E("bad cmd json\r\n"); return; }
+    json_str(buf, "dev", dev, sizeof(dev));
+    int s = ble_slot_by_dev(dev[0] ? dev : NULL);
+    slot = (uint8_t)(s < 0 ? 0 : s);
+
+    if (strcmp(cmd, "refresh") == 0 || strcmp(cmd, "set_mode") == 0) {
+        LOG_I("cmd: %s slot=%d\r\n", cmd, slot);
+        ink_refresh_now(slot);
+        strncpy(g_slots[slot].content, "calendar", sizeof(g_slots[slot].content) - 1);
+        mqtt_publish_resp(cmd, 1);
+    } else if (strcmp(cmd, "clear") == 0) {
+        ink_clear(slot);
+        strncpy(g_slots[slot].content, "clear", sizeof(g_slots[slot].content) - 1);
+        mqtt_publish_resp("clear", 1);
+    } else if (strcmp(cmd, "list") == 0) {
+        mqtt_publish_status();
+        mqtt_publish_resp("list", 1);
+    } else if (strcmp(cmd, "img_b") == 0) {
+        ink_image_begin(slot);
+        if (json_str(buf, "content", g_slots[slot].content, sizeof(g_slots[slot].content)) != 0)
+            strncpy(g_slots[slot].content, "image", sizeof(g_slots[slot].content) - 1);
+        mqtt_publish_resp("img_b", 1);
+    } else if (strcmp(cmd, "img_c") == 0) {
+        if (json_str(buf, "data", g_img_b64, sizeof(g_img_b64)) == 0) {
+            int n = b64_decode(g_img_b64, g_img_raw, sizeof(g_img_raw));
+            if (n > 0) ink_image_append(slot, g_img_raw, (uint16_t)n);
+        }
+    } else if (strcmp(cmd, "img_e") == 0) {
+        ink_image_end(slot);
+        mqtt_publish_resp("img_e", 1);
+    } else if (strcmp(cmd, "set_hb") == 0) {
+        if (json_str(buf, "sec", arg, sizeof(arg)) == 0) {
+            int sec = atoi(arg); if (sec < 2) sec = 2; if (sec > 55) sec = 55;
+            g_heartbeat_sec = (uint32_t)sec; hb_cfg_save((uint32_t)sec);
+            mqtt_publish_resp("set_hb", 1);
+        } else mqtt_publish_resp("set_hb", 0);
+    } else {
+        LOG_I("cmd: unknown %s\r\n", cmd);
+        mqtt_publish_resp("unknown", 0);
+    }
+}
+
+void mqtt_publish_status(void) {
+    char json[1024]; int pos = 0, first = 1;
+    pos += snprintf(json + pos, sizeof(json) - pos, "{\"gw\":\"%s\",\"online\":true,\"devices\":[", MQTT_GW_ID);
+    for (int i = 0; i < INK_SLOT_MAX; i++) {
+        ink_slot_t* c = &g_slots[i];
+        if (!c->ready || !c->name[0]) continue;
+        int cw = 0, ch = 0;
+        if (c->screen_vw > 0 && c->screen_vh > 0) render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
+        pos += snprintf(json + pos, sizeof(json) - pos,
+            "%s{\"name\":\"%s\",\"mac\":\"%s\",\"w\":%d,\"h\":%d,\"content\":\"%s\"",
+            first ? "" : ",", c->name, c->mac, cw, ch, c->content[0] ? c->content : "none");
+        if (c->battery_mv > 0) pos += snprintf(json + pos, sizeof(json) - pos, ",\"battery_mv\":%u,\"battery_pct\":%d", (unsigned)c->battery_mv, (int)c->battery_pct);
+        if (c->rssi != 0) pos += snprintf(json + pos, sizeof(json) - pos, ",\"rssi\":%d", (int)c->rssi);
+        pos += snprintf(json + pos, sizeof(json) - pos, "}"); first = 0;
+    }
+    pos += snprintf(json + pos, sizeof(json) - pos, "]}");
+    pub_raw(MQTT_TOPIC_STATUS, json);
+}
+void mqtt_publish_resp(const char* cmd, int ok) {
+    char json[256];
+    snprintf(json, sizeof(json), "{\"gw\":\"%s\",\"cmd\":\"%s\",\"ok\":%s}", MQTT_GW_ID, cmd, ok ? "true" : "false");
+    pub_raw(MQTT_TOPIC_RESP, json);
+}
+
+// ---------------- Incoming packet parsing ----------------
+static uint32_t read_len(uint8_t* buf, int* idx) {
+    uint32_t mult = 1, value = 0; uint8_t digit;
+    do { digit = buf[(*idx)++]; value += (digit & 0x7F) * mult; mult *= 128; } while (digit & 0x80);
+    return value;
+}
+static void on_publish(uint8_t* payload, size_t len) {
+    if (len < 2) return;
+    size_t tl = (payload[0] << 8) | payload[1];
+    if (2 + tl + 1 > len) return;
+    const char* topic = (const char*)payload + 2;
+    if (memcmp(topic, MQTT_TOPIC_CMD, strlen(MQTT_TOPIC_CMD)) == 0) {
+        const char* body = (const char*)payload + 2 + tl;
+        size_t pl = len - 2 - tl;
+        if (pl >= 2 && body[0] == '{') { // only JSON commands
+            handle_command(body, (int)pl);
+        }
+    }
+}
+static void pump_incoming() {
+    uint8_t hdr[5];
+    while (mqttTcp.connected() && mqttTcp.available() >= 2) {
+        hdr[0] = mqttTcp.read();
+        int idx = 0;
+        // peek remaining length bytes
+        int avail = mqttTcp.available();
+        if (avail < 1) return;
+        uint8_t first = mqttTcp.peek();
+        uint32_t rem = 0; int mult = 1; uint8_t d;
+        int consumed = 0;
+        do {
+            if (mqttTcp.available() < 1) return;
+            d = mqttTcp.read(); consumed++;
+            rem += (d & 0x7F) * mult; mult *= 128;
+        } while (d & 0x80);
+        uint8_t type = hdr[0] & 0xF0;
+        if (rem > 4096) { // unexpected; drain what we can
+            for (uint32_t i = 0; i < rem && mqttTcp.available(); i++) mqttTcp.read();
+            continue;
+        }
+        static uint8_t body[4096];
+        uint32_t got = 0;
+        unsigned long t0 = millis();
+        while (got < rem && mqttTcp.connected() && (millis() - t0) < 2000) {
+            if (mqttTcp.available()) body[got++] = mqttTcp.read(); else delay(1);
+        }
+        if (got < rem) return;
+        if (type == 0x30) on_publish(body, got);
+        // CONNACK(0x20)/PINGRESP(0xD0)/SUBACK(0x90) handled implicitly
+    }
+}
+
+static void mqtt_task(void* arg) {
+    (void)arg;
+    uint32_t hb;
+    if (hb_cfg_load(&hb) == 0 && hb >= 2 && hb <= 55) g_heartbeat_sec = hb;
+    unsigned long lastHb = 0, lastPing = 0;
+    while (1) {
+        if (!wifi_is_ready()) { delay(1000); continue; }
+        if (!mqttConnected || !mqttTcp.connected()) {
+            mqttTcp.stop();
+            if (mqttTcp.connect(MQTT_HOST, MQTT_PORT)) {
+                mqtt_connect_packet();
+                unsigned long t0 = millis();
+                while (mqttTcp.connected() && !mqttTcp.available() && (millis() - t0) < 3000) delay(10);
+                mqttConnected = true;
+                // CONNACK/SUBACK/PINGRESP are parsed and ignored by pump_incoming().
+                mqtt_subscribe_packet();
+                mqtt_publish_status();
+                lastHb = lastPing = millis();
+                LOG_I("MQTT connected to %s:%d as %s\r\n", MQTT_HOST, MQTT_PORT, MQTT_GW_ID);
+            } else {
+                mqttConnected = false;
+                LOG_E("MQTT connect failed, retry\r\n");
+                delay(3000); continue;
+            }
+        }
+        pump_incoming();
+        unsigned long now = millis();
+        if (now - lastPing > 30000) { mqtt_ping(); lastPing = now; }
+        if (now - lastHb > g_heartbeat_sec * 1000UL) { mqtt_publish_status(); lastHb = now; }
+        delay(10);
+    }
+}
+
+void mqtt_client_start(void) {
+    xTaskCreate(mqtt_task, "mqtt", 6144, NULL, 5, NULL);
+}

@@ -11,6 +11,10 @@ extern int    cfgSleepMin;
 extern String cfgConfigJson;
 extern String cfgDeviceToken;
 extern String cfgPendingPairCode;
+#if defined(INK_GATEWAY)
+extern bool   cfgGatewayMode;   // BLE gateway mode (needs USB power, stays awake)
+void saveGatewayMode(bool enabled);
+#endif
 
 // ── NVS operations ──────────────────────────────────────────
 

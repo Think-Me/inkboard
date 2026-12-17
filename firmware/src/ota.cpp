@@ -50,6 +50,82 @@ static bool reportOTAProgress(int progress, const char* result) {
     return code >= 200 && code < 300;
 }
 
+#if defined(OTA_WEBUI)
+// ── Streaming OTA write core (shared by HTTP download and WebUI upload) ──
+// Holds the single in-progress OTA handle; begin/chunk/finish are serialized by
+// g_otaUploading so the HTTP task and the WebServer upload handler cannot collide.
+static esp_ota_handle_t s_writeHandle = 0;
+static const esp_partition_t* s_writePartition = NULL;
+volatile bool g_otaMode = false;       // keeps device awake (no deep sleep) during OTA
+volatile bool g_otaUploading = false;  // true between begin and finish/abort
+
+bool otaWriteBegin(size_t total) {
+    if (g_otaUploading) {
+        Serial.println("[OTA] otaWriteBegin: already uploading");
+        return false;
+    }
+    s_writePartition = esp_ota_get_next_update_partition(NULL);
+    if (!s_writePartition) {
+        Serial.println("[OTA] otaWriteBegin: no OTA partition");
+        return false;
+    }
+    esp_err_t err = esp_ota_begin(s_writePartition, total > 0 ? total : OTA_SIZE_UNKNOWN, &s_writeHandle);
+    if (err != ESP_OK) {
+        Serial.printf("[OTA] otaWriteBegin failed: %s (0x%x)\n", esp_err_to_name(err), err);
+        s_writePartition = NULL;
+        return false;
+    }
+    g_otaUploading = true;
+    g_otaMode = true;
+    Serial.printf("[OTA] otaWriteBegin OK (total=%u, slot=0x%x)\n", (unsigned)total, s_writePartition->address);
+    return true;
+}
+
+bool otaWriteChunk(const uint8_t* data, size_t len) {
+    if (!g_otaUploading || !data || len == 0) return false;
+    esp_err_t err = esp_ota_write(s_writeHandle, data, len);
+    if (err != ESP_OK) {
+        Serial.printf("[OTA] otaWriteChunk failed: %s (0x%x)\n", esp_err_to_name(err), err);
+        return false;
+    }
+    return true;
+}
+
+bool otaWriteFinish() {
+    if (!g_otaUploading) return false;
+    esp_err_t err = esp_ota_end(s_writeHandle);
+    if (err != ESP_OK) {
+        Serial.printf("[OTA] otaWriteFinish: esp_ota_end failed: %s (0x%x)\n", esp_err_to_name(err), err);
+        g_otaUploading = false;
+        s_writePartition = NULL;
+        return false;
+    }
+    err = esp_ota_set_boot_partition(s_writePartition);
+    if (err != ESP_OK) {
+        Serial.printf("[OTA] otaWriteFinish: set_boot failed: %s (0x%x)\n", esp_err_to_name(err), err);
+        g_otaUploading = false;
+        s_writePartition = NULL;
+        return false;
+    }
+    g_otaUploading = false;
+    s_writePartition = NULL;
+    Serial.println("[OTA] otaWriteFinish OK, boot partition set");
+    // WebUI OTA has no backend progress endpoint; just reboot into the new slot.
+    delay(1500);
+    ESP.restart();
+    return true;  // never reached
+}
+
+void otaWriteAbort() {
+    if (g_otaUploading) {
+        esp_ota_abort(s_writeHandle);
+        g_otaUploading = false;
+        s_writePartition = NULL;
+        Serial.println("[OTA] otaWriteAbort");
+    }
+}
+#endif  // OTA_WEBUI
+
 // ── Perform firmware update ─────────────────────────────────
 
 static bool performOTAUpdate(const char* ota_url, const char* ota_version) {

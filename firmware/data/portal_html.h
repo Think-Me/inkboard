@@ -88,6 +88,14 @@ ol{text-align:left;margin:14px 0 4px 20px;font-size:14px}ol li{margin:4px 0}
 <button class="sec" id="calOnly" onclick="calOnly()">只当日历用</button>
 <div class="hint" style="margin-top:8px">不连 WiFi，屏幕只显示日历，每天零点后自动翻页。时间已按这台手机对好。以后要联网：按 RESET 后按住 BOOT，重新设置。</div>
 </div>
+
+<div class="card hide" id="gwCard">
+<h2>蓝牙网关模式</h2>
+<div class="hint">开启后这块屏常驻扫描蓝牙价签并连接 MQTT 网关，不休眠——需插 USB 常电，电池供电不适用。关闭则恢复普通显示（刷完深睡）。</div>
+<label class="check" style="display:flex;align-items:center;gap:8px;margin:10px 0">
+<input type="checkbox" id="gwOn" onchange="setGw()"> 启用网关模式</label>
+<div class="hint" id="gwSt"></div>
+</div>
 </div>
 
 <div id="calDone" class="card done hide">
@@ -118,6 +126,21 @@ var nets=[],sel=null,manual=false,showAll=false,timer=null,savedMax=5;
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return'&#'+c.charCodeAt(0)+';'})}
 function msg(t,k){var s=$('st');s.textContent=t||'';s.className='st'+(k?' '+k:'')}
 function post(url,data){var f=new FormData();for(var k in data)f.append(k,data[k]);return fetch(url,{method:'POST',body:f}).then(function(r){return r.json()})}
+
+/* 网关模式卡片：仅当固件支持 /gw_mode 时显示 */
+function initGw(){
+  fetch('/gw_mode').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+    $('gwCard').classList.remove('hide');$('gwOn').checked=!!d.on;
+    $('gwSt').textContent=d.on?'当前：网关模式（常驻）':'当前：普通显示模式';
+  }).catch(function(){});
+}
+function setGw(){
+  var on=$('gwOn').checked;
+  post('/gw_mode',{on:on?'1':'0'}).then(function(){
+    $('gwSt').textContent='已保存，设备即将重启生效…';
+  }).catch(function(){$('gwSt').textContent='保存失败'});
+}
+setTimeout(initGw,300);
 
 function scan(){
 $('nets').innerHTML='<li class="st"><span class="spin"></span>正在搜索附近的网络…</li>';

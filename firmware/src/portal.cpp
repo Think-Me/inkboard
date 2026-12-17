@@ -412,6 +412,21 @@ void startCaptivePortal() {
         Serial.println("Restart scheduled in 30 seconds (or earlier via /restart)");
     });
 
+#if defined(INK_GATEWAY)
+    // ── Route: BLE gateway mode toggle ──────────────────────
+    webServer.on("/gw_mode", HTTP_GET, []() {
+        webServer.sendHeader("Access-Control-Allow-Origin", "*");
+        webServer.send(200, "application/json", String("{\"on\":") + (cfgGatewayMode ? "true" : "false") + "}");
+    });
+    webServer.on("/gw_mode", HTTP_POST, []() {
+        bool on = webServer.arg("on") == "1";
+        saveGatewayMode(on);
+        webServer.send(200, "application/json", "{\"ok\":true}");
+        pendingRestart = true;
+        restartAtMillis = millis() + 3000;
+    });
+#endif
+
     // ── Route: List saved WiFi networks (names only) ────────
     webServer.on("/wifi_list", HTTP_GET, []() {
         webServer.sendHeader("Access-Control-Allow-Origin", "*");
