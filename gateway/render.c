@@ -4,14 +4,14 @@
 static inline uint8_t get_pixel(const uint8_t *buf, int w, int x, int y)
 {
     int idx = (y * w + x) / 4;
-    int shift = 6 - (x & 3) * 2;
+    int shift = 6 - ((y * w + x) & 3) * 2;
     return (uint8_t)((buf[idx] >> shift) & 0x03);
 }
 
 static inline void set_pixel(uint8_t *buf, int w, int x, int y, uint8_t val)
 {
     int idx = (y * w + x) / 4;
-    int shift = 6 - (x & 3) * 2;
+    int shift = 6 - ((y * w + x) & 3) * 2;
     buf[idx] = (uint8_t)((buf[idx] & (uint8_t)~(0x03 << shift)) | ((val & 0x03) << shift));
 }
 

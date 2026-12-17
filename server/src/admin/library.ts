@@ -9,7 +9,7 @@ import {
 } from "../data/photos.js";
 import { listMessages, messagesFor, addMessage, deleteMessage } from "../data/messages.js";
 import { getSettings, saveSettings, pinUntil } from "../data/devices.js";
-import { pushTagFrame } from "../gateway/push.js";
+import { requestDisplay } from "../gateway/push.js";
 import { asDevice, syncGroup } from "../data/content.js";
 import { setPlace, type Place } from "../data/weather.js";
 import { loadedHolidayYears } from "../data/calendar.js";
@@ -113,8 +113,7 @@ export function libraryRoutes(app: Hono, db: Db, now: () => Date): void {
     const d = getOwnDevice(db, String(b.mac ?? ""));
     if (!d) return c.redirect("/photos");
     saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: "photo", ...pinUntil(String(b.for ?? "3h"), now()) } });
-    pushTagFrame(db, d.mac); // a BLE tag shows the album immediately
-    return c.redirect(withFlash("/photos", `已推送到「${deviceName(db, d)}」`));
+    return c.redirect(withFlash("/photos", await requestDisplay(db, d)));
   });
 
   // a screen's photo frame (and the screens synced with it)
@@ -157,13 +156,14 @@ export function libraryRoutes(app: Hono, db: Db, now: () => Date): void {
     if (one("targets") && !to.length) return c.redirect(withFlash(safeBack(one("back"), "/messages"), "请至少选择一块屏"));
     // every screen ticked: to all (also screens added later)
     const m = addMessage(db, one("from"), one("text"), now(), to.length && to.length < all.length ? to.map((d) => d.mac) : undefined);
+    const results = new Set<string>();
     if (m && b.push) {
       for (const d of to.length ? to : all) {
         saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: "messages", ...pinUntil(String(b.for ?? "3h"), now()) } });
-        pushTagFrame(db, d.mac); // a BLE tag shows the message immediately
+        results.add(await requestDisplay(db, d));
       }
     }
-    const msg = !m ? "留言是空的" : b.push ? "已发布，屏幕下次刷新时显示" : "已发布";
+    const msg = !m ? "留言是空的" : ["已发布", ...results].join("，");
     return c.redirect(withFlash(safeBack(one("back"), "/messages"), msg));
   });
   app.post("/admin/messages/:id/delete", async (c) => {

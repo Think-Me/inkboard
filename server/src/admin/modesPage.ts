@@ -4,6 +4,8 @@
 import type { Hono } from "hono";
 import { html } from "hono/html";
 import { type Db, type Device, listDevices, getOwnDevice } from "../db.js";
+import { requestDisplay } from "../gateway/push.js";
+import { PRESET_TEMPLATES } from "../gateway/presets.js";
 import { SCREENS } from "../frames.js";
 import { setModeConfig } from "../data/modeConfig.js";
 import { getSettings, saveSettings, sanitizeSettings, pinUntil } from "../data/devices.js";
@@ -13,7 +15,7 @@ import { page } from "./layout.js";
 import { DEV_ONLY, deviceName, opts, screenChecks, formList, safeBack, withFlash } from "./common.js";
 
 /** Which family of screen a layout belongs to, shown as a pill on the layout card. */
-const screenTag = (id: string): string => id === "freeform" ? "inktag 2.13 / 4.2 寸" : "inkboard 7.5 寸";
+const screenTag = (id: string): string => id === "freeform" ? "inktag 2.13 / 4.2 寸" : "InkBoard";
 
 export function modesRoutes(app: Hono, db: Db, now: () => Date): void {
   /** The user's screens named in a form field. */
@@ -49,7 +51,8 @@ export function modesRoutes(app: Hono, db: Db, now: () => Date): void {
     const devices = screens(b, "mac");
     const kind = formList(b, "for")[0] ?? "once";
     for (const d of devices) saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode: id, ...pinUntil(kind, now()) } });
-    return c.redirect(withFlash(`/modes#${id}`, devices.length ? `已推送到 ${devices.length} 块屏，下次刷新时显示` : "请选择屏幕"));
+    const results = await Promise.all(devices.map(d => requestDisplay(db, d)));
+    return c.redirect(withFlash(`/modes#${id}`, devices.length ? [...new Set(results)].join("，") : "请选择屏幕"));
   });
 
   // add this layout to the chosen screens' playlists
@@ -69,12 +72,28 @@ export function modesRoutes(app: Hono, db: Db, now: () => Date): void {
     const devices = listDevices(db);
     const dev = c.req.query("dev") === "1";
     const panelIds = [...new Set(devices.map((d) => panelOf(d)?.id).filter(Boolean))] as string[];
-    const previewPanel = panelIds.includes("se0398") || !panelIds.length ? "se0398" : panelIds[0];
+    const previewPanel = panelIds.find(id => id !== "tag213") ?? "se0398";
     // 横版 / 竖版: the previews drawn for a screen lying or standing
     const upright = c.req.query("o") === "portrait";
     const oq = upright ? "&o=portrait" : "";
     const tab = (o: string, label: string, on: boolean) =>
       html`<a class="btn ${on ? "primary" : "ghost"}" style="padding:4px 14px;font-size:13px" href="/modes?${dev ? "dev=1&" : ""}o=${o}">${label}</a>`;
+    const tag = c.req.query("tag");
+    const tabs = html`<nav class="tabs">
+      <a class="${!tag ? "on" : ""}" href="/modes?o=${upright ? "portrait" : "landscape"}">通用布局</a>
+      ${["2.13", "4.2"].map(size => html`<a class="${tag === size ? "on" : ""}" href="/modes?tag=${size}${oq}">${size} 寸 · ${size === "2.13" ? "ZKC21B" : "ZKC42B"}</a>`)}
+    </nav>`;
+    if (tag === "2.13" || tag === "4.2") {
+      const presets = PRESET_TEMPLATES.filter(p => p.size === tag && (p.height > p.width) === upright);
+      return c.html(page(c, { title: "布局库", nav: "modes", body: html`
+        <div class="head"><div><h1>布局库</h1><p class="sub">选择模板后可编辑并通过网关发送。预览天气为示例，下发时读取设备城市。</p></div>
+        <div class="row">${["landscape", "portrait"].map(o => html`<a class="btn ${upright === (o === "portrait") ? "primary" : "ghost"}" href="/modes?tag=${tag}&o=${o}">${o === "portrait" ? "竖版" : "横版"}</a>`)}</div></div>
+        ${tabs}<div class="grid">${presets.map(p => html`<section class="card">
+          <div class="spread"><h2 style="margin:0">${p.name}</h2><span class="pill">${p.width} × ${p.height}</span></div>
+          <a href="/freeform?preset=${p.id}" style="display:block;margin:14px auto;max-width:${upright ? "185" : "400"}px">
+          <img class="preview" style="image-rendering:pixelated" loading="lazy" src="/api/canvas/presets/${p.id}/preview" alt="${p.name}"></a>
+          <a class="btn primary" href="/freeform?preset=${p.id}">使用模板</a></section>`)}</div>` }));
+    }
     const cards = Object.entries(SCREENS).filter(([id]) => dev || !DEV_ONLY.has(id)).map(([id, s]) => {
       const on = devices.filter((d) => getSettings(db, d).playlist.some((i) => i.mode === id));
       const pick = (checked: (mac: string) => boolean) => devices.length > 1 ? html`<div style="margin-bottom:8px">${screenChecks(db, "mac", checked)}</div>`
@@ -94,7 +113,7 @@ export function modesRoutes(app: Hono, db: Db, now: () => Date): void {
       body: html`<div class="head"><div><h1>布局库</h1><p class="sub">可以显示的各种布局（预览为示例内容），分横版和竖版：屏幕竖着放（在屏幕的"设备"里设置方向）时显示竖版。加入某块屏的播放列表后，在那块屏的"内容"里设置它显示什么——每块屏的内容各自独立，也可以设置多屏同步。</p></div>
         <div class="row">${tab("landscape", "横版", !upright)}${tab("portrait", "竖版", upright)}
         ${dev ? "" : html`<a href="/modes?dev=1${oq}" class="btn ghost small">开发用画面</a>`}</div></div>
-      <div class="grid">${cards}</div>`,
+      ${tabs}<div class="grid">${cards}</div>`,
     }));
   });
 }

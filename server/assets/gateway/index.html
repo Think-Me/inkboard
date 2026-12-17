@@ -246,6 +246,21 @@ h2,h3,h4{margin:0}
   background:var(--surface);display:flex;box-shadow:0 4px 14px #0003}
 .cell-editor input{border:0;outline:none;background:var(--surface);color:var(--ink);
   text-align:center;width:100%;min-width:0;font-size:inherit;padding:2px 4px}
+#devSel{width:auto;max-width:220px}
+.preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(146px,1fr));gap:10px;max-height:48vh;overflow:auto;padding:2px}
+.preset-grid button{border:1px solid var(--line);padding:9px;text-align:left}
+.preset-grid button:hover{border-color:var(--accent)}
+.preset-grid img{display:block;width:100%;height:110px;object-fit:contain;image-rendering:pixelated;margin:0 0 8px}
+.preset-grid small{display:block;color:var(--muted);margin-top:3px}
+@media(max-width:760px){
+ .editor-layout{display:flex;flex-direction:column;overflow:auto}
+ .ed-center{order:-1;flex:none;height:46vh}
+ .ed-left,.ed-right{flex:none;overflow:visible}
+ .editor-panel-resizer,.section-footer{display:none}
+ .lab-toolbar{max-height:32vh;overflow:auto}
+ .lab-toolbar-options,.lab-toolbar-row{flex-wrap:wrap}
+ .control-library{grid-template-columns:repeat(3,1fr)}
+}
 </style>
 </head>
 <body>
@@ -255,7 +270,7 @@ h2,h3,h4{margin:0}
 <script>
 const app=document.getElementById('app'), toastEl=document.getElementById('toast');
 function toast(m){toastEl.textContent=m;toastEl.classList.add('show');setTimeout(()=>toastEl.classList.remove('show'),2200)}
-async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error((await r.text()).slice(0,120)||'HTTP '+r.status);return r.json()}
 function dotCls(o){return o?'on':'off'}
 function contentName(c){return {weather:'天气',todo:'待办',canvas:'画布',image:'图片',none:'无'}[c]||c||'无'}
 function shortMac(m){if(!m)return '-';return m.length>14?m.slice(0,8)+'…'+m.slice(-4):m}
@@ -280,10 +295,23 @@ function sizeOptions(fontId,cur){
 }
 
 /* ============ 列表页 ============ */
+let requestedPreset=new URLSearchParams(location.search).get('preset');
+function compatible(canvas,device){
+  return device && Math.max(canvas.width,canvas.height)===(device.w||250) && Math.min(canvas.width,canvas.height)===(device.h||122);
+}
+function selectedDevice(){return ED.devices.find(x=>(x.mac||x.name)===ED.dev)}
 async function renderList(){
   let gws;try{gws=await api('/api/gateways')}catch(e){app.innerHTML=`<div class="list-wrap"><div class="card">加载失败：${e}</div></div>`;return}
-  app.innerHTML=`<div class="list-wrap">${gws.length?`<div class="gw-grid">${gws.map(g=>{
-    const ds=g.devices||[],cur=g.heartbeat_sec||5;
+  const preset=requestedPreset&&(await loadPresets()).find(p=>p.id===requestedPreset);
+  if(preset){
+    gws=gws.map(g=>({...g,devices:g.devices.filter(d=>!d.w||compatible(preset,d))})).filter(g=>g.devices.length);
+    if(gws.length===1 && gws[0].devices.length===1 && gws[0].devices[0].w){
+      location.replace('#/gw/'+encodeURIComponent(gws[0].id)+'?dev='+encodeURIComponent(gws[0].devices[0].mac));return;
+    }
+  }
+  app.innerHTML=`<div class="list-wrap">${preset?`<div class="card"><h2>${preset.name} · ${preset.model}</h2>
+    <p>选择匹配的目标屏，或先在本机编辑。</p><button class="btn" onclick="renderDetail('', '')">仅编辑此模板</button></div>`:''}${gws.length?`<div class="gw-grid">${gws.map(g=>{
+    const ds=g.devices||[],cur=g.heartbeatSec||5;
     return `<div class="card gw-card">
       <div class="gw-top" onclick="location.hash='#/gw/${g.id}'" title="进入网关编辑器">
         <span class="gw-name"><span class="dot ${dotCls(g.online)}"></span>${g.id}</span>
@@ -293,8 +321,20 @@ async function renderList(){
         <select onchange="setHeartbeat('${g.id}',this.value)" title="心跳间隔（秒）">
           ${[3,5,10,15,30].map(s=>`<option value="${s}" ${cur===s?'selected':''}>${s} 秒</option>`).join('')}</select>
         <span class="muted small">${ds.length} 块屏</span></div>
-      <div class="gw-devices">${ds.map(d=>`<button class="dev" onclick="location.hash='#/gw/${g.id}?dev=${encodeURIComponent(d.mac||d.name)}'" title="编辑这块屏"><span class="dev-name">🖥 ${d.name}${d.w&&d.h?` <em>${d.w}×${d.h}</em>`:''}</span><span class="dev-mac">${shortMac(d.mac)}</span></button>`).join('')||'<div class="muted small">无墨水屏</div>'}</div>
+      <div class="gw-devices">${ds.map(d=>`${(!d.w||d.manualSize)?`<label>旧网关 · ${d.name}
+        <select onchange="chooseModel('${g.id}','${d.mac}',this.value)"><option value="">请选择屏幕型号</option>
+          <option value="ZKC21B" ${d.w===250?'selected':''}>ZKC21B · 2.13 寸</option>
+          <option value="ZKC42B" ${d.w===400?'selected':''}>ZKC42B · 4.2 寸</option></select></label>`:''}
+        <button ${d.w?'':'disabled'} class="dev" onclick="location.hash='#/gw/${g.id}?dev=${encodeURIComponent(d.mac||d.name)}'" title="编辑这块屏"><span class="dev-name">🖥 ${d.name}${d.w&&d.h?` <em>${d.w}×${d.h}</em>`:''}</span><span class="dev-mac">${shortMac(d.mac)}</span></button>`).join('')||'<div class="muted small">无墨水屏</div>'}</div>
     </div>`}).join('')}</div>`:'<div class="card muted">暂无网关，等待网关上线…</div>'}</div>`;
+}
+async function chooseModel(id,mac,model){
+  if(!model)return;
+  try{
+    await api('/api/gateways/'+encodeURIComponent(id)+'/model?dev='+encodeURIComponent(mac),
+      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model})});
+    await renderList();
+  }catch(e){toast(e.message)}
 }
 async function setHeartbeat(id,sec){try{await api('/api/gateways/'+id+'/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'set_hb',sec:+sec})});toast(`心跳已设为 ${sec} 秒`)}catch(e){toast('设置失败：'+e)}}
 
@@ -320,43 +360,55 @@ const ADD_WIDGETS=[
 function newCanvas(w,h){return{width:w||250,height:h||122,background:1,items:[]}}
 function canvasKey(gw,dev){return 'inktag_canvas_'+gw+'_'+(dev||'default')}
 // 切换目标屏：各自独立画布草稿与尺寸
-function switchDevice(dev){
+async function switchDevice(dev){
   if(!ED||dev===ED.dev)return;
+  ++previewSeq;clearTimeout(previewTimer);clearTimeout(window._autoSaveT);
   try{localStorage.setItem(canvasKey(ED.gw,ED.dev),snapshot())}catch(e){}
-  ED.dev=dev;
+  ED.dev=dev;undoStack=[];redoStack=[];BOXES=[];
+  history.replaceState(null,'','#/gw/'+encodeURIComponent(ED.gw)+'?dev='+encodeURIComponent(dev));
   try{localStorage.setItem('inktag_last_dev_'+ED.gw,dev)}catch(e){}
   const d=(ED.devices||[]).find(x=>(x.mac||x.name)===dev);
   let loaded=false;
   try{const sv=localStorage.getItem(canvasKey(ED.gw,dev));if(sv){ED.canvas=JSON.parse(sv);loaded=true}}catch(e){}
-  if(!loaded)ED.canvas=newCanvas(d?.w,d?.h);
+  if(!loaded||!compatible(ED.canvas,d)){
+    ED.canvas=newCanvas(d?.w,d?.h);
+    await restoreSent();
+  }
+  if(!ED||ED.dev!==dev)return;
   const sub=document.getElementById('headSub');
   if(sub)sub.textContent=ED.canvas.width+' × '+ED.canvas.height+' · 四色 · 静态页面 · '+ED.gw;
-  ED.sel=[];renderAll();toast('已切换到 '+(d?.name||dev));
+  ED.sel=[];renderAll();fitStage();toast('已切换到 '+(d?.name||dev));
 }
 
 async function renderDetail(id,devParam){
-  let g;try{g=await api('/api/gateways/'+id)}catch(e){
+  const preset=requestedPreset&&(await loadPresets()).find(p=>p.id===requestedPreset);
+  let g;try{g=id?await api('/api/gateways/'+encodeURIComponent(id)):{id:'本机草稿',devices:[{name:preset.model,mac:preset.model,w:Math.max(preset.width,preset.height),h:Math.min(preset.width,preset.height)}]}}catch(e){
     app.innerHTML='<div class="list-wrap"><div class="card muted">网关不存在或已离线，等待上线…</div></div>';
     if(location.hash.startsWith('#/gw/'))setTimeout(()=>{if(location.hash.startsWith('#/gw/'))route()},3000);return}
-  const devices=g.devices||[];
+  const devices=(g.devices||[]).filter(d=>d.w&&d.h);
+  undoStack=[];redoStack=[];BOXES=[];
+  if(!devices.length){toast('请先连接价签并确认屏幕型号');location.hash='#/';return}
   // 目标屏：URL ?dev= 优先，其次上次选中的屏，最后第一个
   const lastDev=devParam||localStorage.getItem('inktag_last_dev_'+id)||'';
-  const def=devices.find(x=>(x.mac||x.name)===lastDev)||devices[0]||null;
+  const def=devices.find(x=>(x.mac||x.name)===lastDev && (!preset||compatible(preset,x)))||devices.find(x=>!preset||compatible(preset,x));
+  if(!def){toast('请先选择匹配的型号');location.hash='#/';return}
   const defDev=def?(def.mac||def.name):'';
   ED={gw:id,dev:defDev,devices,canvas:newCanvas(def?.w,def?.h),sel:[],tool:'select',guideX:[],guideY:[],drawColor:0,drawSize:2,theme:'light'};
   try{const sv=localStorage.getItem(canvasKey(id,defDev));if(sv)ED.canvas=JSON.parse(sv)}catch(e){}
+  if(!compatible(ED.canvas,def))ED.canvas=newCanvas(def.w,def.h);
+  if(!ED.canvas.items.length && !preset)await restoreSent();
   try{localStorage.setItem('inktag_last_dev_'+id,defDev)}catch(e){}
   app.innerHTML=`
   <div class="editor-page">
     <div class="ed-header"><div class="lab-toolbar">
       <div class="lab-toolbar-row">
-        <button class="btn" onclick="location.hash='#/'">← 返回模板</button>
+        <button class="btn" onclick="location.hash='#/'">← 选择设备</button>
         <select id="devSel" class="btn" onchange="switchDevice(this.value)" title="选择目标墨水屏">
           ${devices.map(d=>`<option value="${d.mac||d.name}" ${((d.mac||d.name)===defDev)?'selected':''}>${d.name}${d.w&&d.h?` (${d.w}×${d.h})`:''}</option>`).join('')||'<option>无设备</option>'}</select>
-        <div style="flex:none"><div class="ed-head-title">专注清单</div>
+        <div style="flex:none"><div class="ed-head-title" id="headTitle">自由排版</div>
           <div class="ed-head-sub" id="headSub">${ED.canvas.width} × ${ED.canvas.height} · 四色 · 静态页面 · ${g.id}</div></div>
         <div class="spacer"></div>
-        <button class="btn" onclick="confirmNativeLayout('calendar')" title="切换到设备原生日历布局">📅 原生日历</button>
+        <button class="btn" ${id?'':'disabled'} onclick="confirmNativeLayout('calendar')" title="切换到设备原生日历布局">📅 原生日历</button>
         <button class="btn" onclick="undo()" title="Ctrl/⌘+Z">↶ 撤销</button>
         <button class="btn" onclick="redo()" title="Ctrl/⌘+Shift+Z">↷ 重做</button>
         <button class="btn" onclick="openLibrary('work')">我的页面</button>
@@ -367,7 +419,7 @@ async function renderDetail(id,devParam){
         <button class="btn" onclick="exportHostTask()">主机原稿</button>
         <button class="btn" onclick="downloadPNG()">下载 PNG</button>
         <button class="btn" onclick="openDeviceEffect()">设备效果</button>
-        <button class="btn primary" onclick="sendCanvas()">渲染下发</button>
+        <button class="btn primary" id="publish" onclick="sendCanvas()" ${id?'':'disabled'}>${id?'渲染下发':'本机编辑'}</button>
       </div>
       <div class="lab-toolbar-options" id="toolbarOpts"></div>
     </div></div>
@@ -388,7 +440,20 @@ async function renderDetail(id,devParam){
       <div class="ed-right" id="props"></div>
     </div>
   </div>`;
-  bindCanvas();bindResizers();applyZoom();renderAll();refreshPreview();refreshBoxes();
+  bindCanvas();bindResizers();
+  if(preset){requestedPreset=null;
+    if(parent!==window && parent.location.pathname==='/freeform') parent.history.replaceState(null,'','/freeform');
+    history.replaceState(null,'',location.pathname+location.hash);loadPreset(preset.id)}
+  else{renderAll();fitStage()}
+}
+async function restoreSent(){
+  if(!ED.gw)return;
+  const {gw,dev,canvas}=ED;
+  try{
+    const saved=(await api('/api/gateways/'+encodeURIComponent(gw)+'/canvas'+devQuery())).canvas;
+    if(ED.gw===gw && ED.dev===dev && ED.canvas===canvas && !canvas.items.length && saved && compatible(saved,selectedDevice()))ED.canvas=saved;
+  }catch(e){toast('无法载入已发送画布')}
+
 }
 
 /* ============ 工具栏 ============ */
@@ -446,8 +511,10 @@ function renderLeft(){
 function layerName(it){
   if(it.type==='todo'){const n=it.cells?.length||0;return `待办 · ${n} 项`}
   if(it.type==='text')return (it.text||WIDGET_LABEL[it.type]).slice(0,14).replace(/\n/g,' ');
+  if(it.calendar)return '动态月历';
   if(it.type==='table')return `表格 · ${it.cells?.length||0} 行`;
   if(it.type==='list')return `列表 · ${it.items?.length||0} 项`;
+  if(it.trend)return '气温曲线';if(it.type==='weatherIcon')return '天气图标';
   if(it.type==='device')return DEVICE_LABEL[it.device]||'设备控件';
   return WIDGET_LABEL[it.type]||it.type;
 }
@@ -458,6 +525,7 @@ function renderProps(){
   const c=ED.canvas;
   if(!ED.sel.length){
     el.innerHTML=`<div class="panel-title">画板属性</div>
+      ${ED.gw?`<p class="hint">天气取自这块屏的<a target="_blank" href="/devices/${encodeURIComponent(('tag:'+ED.gw+':'+ED.dev).toUpperCase())}?tab=content#c-weather">城市设置</a>。保存后重新预览即可。下发的是静态画面。</p>`:''}
       ${section('对齐与图层工具',`<div class="hint">选择控件后可进行对齐、分布与图层操作。</div>
         <div class="field" style="margin-top:8px"><label>吸附与参考线</label>
         <label class="lab-check"><input type="checkbox" id="snapChk" ${state.snap?'checked':''} onchange="state.snap=this.checked">拖动吸附</label>
@@ -588,7 +656,7 @@ function renderProps(){
       <div class="btn-grid"><button class="btn" onclick="addRichRun()">+ 添加片段</button>
       <button class="btn" onclick="clearRichRuns()">清除局部样式</button></div>`);
   }
-  if(it.type==='table')el.innerHTML+=section('表格',`<div class="hint">${it.cells?.length||0} 行 ${it.cells?.[0]?.length||0} 列 · 双击画布单元格编辑</div>
+  if(it.type==='table'&&!it.calendar)el.innerHTML+=section('表格',`<div class="hint">${it.cells?.length||0} 行 ${it.cells?.[0]?.length||0} 列 · 双击画布单元格编辑</div>
     <div class="btn-grid" style="margin-top:8px"><button class="btn" onclick="tableOp('row')">末尾增加行</button>
     <button class="btn" onclick="tableOp('col')">＋列</button><button class="btn" onclick="tableOp('delrow')">删除末行</button>
     <button class="btn" onclick="tableOp('delcol')">删除末列</button></div>`);
@@ -634,16 +702,16 @@ function applyZoom(){
 }
 async function refreshPreview(){
   if(!ED)return;const my=++previewSeq;
-  try{const r=await fetch('/api/canvas/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ED.canvas)});
-    if(!r.ok)return;const b=await r.blob();if(my!==previewSeq)return;
+  try{const r=await fetch('/api/canvas/preview?'+new URLSearchParams({gw:ED.gw,dev:ED.dev}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ED.canvas)});
+    if(!r.ok)throw new Error('预览失败');const b=await r.blob();if(my!==previewSeq)return;
     const img=document.getElementById('canvasImg');if(!img)return;
-    if(img._url)URL.revokeObjectURL(img._url);img._url=URL.createObjectURL(b);img.src=img._url;
-  }catch(e){}
+    if(img._url)URL.revokeObjectURL(img._url);img._url=URL.createObjectURL(b);img.src=img._url;return img._url;
+  }catch(e){if(my===previewSeq)toast('无法生成预览，请检查画布尺寸和图片格式')}
 }
 async function refreshBoxes(){
-  if(!ED)return;
+  if(!ED)return;const current=ED.canvas;
   try{const r=await fetch('/api/canvas/measure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ED.canvas)});
-    if(!r.ok)return;const d=await r.json();BOXES=d.boxes||[];drawOverlay();}catch(e){}
+    if(!r.ok)return;const d=await r.json();if(current!==ED?.canvas)return;BOXES=d.boxes||[];drawOverlay();}catch(e){}
 }
 function schedulePreview(){
   clearTimeout(previewTimer);
@@ -651,14 +719,17 @@ function schedulePreview(){
   clearTimeout(window._autoSaveT);
   window._autoSaveT=setTimeout(()=>{if(ED)try{localStorage.setItem(canvasKey(ED.gw,ED.dev),snapshot())}catch(e){}},800);
 }
-function renderAll(){renderToolbar();renderLeft();renderProps();applyZoom();drawOverlay();renderWidgetActions();schedulePreview()}
+function renderAll(){
+  document.getElementById('headTitle').textContent=ED.canvas.name||'自由排版';
+  document.getElementById('headSub').textContent=ED.canvas.width+' × '+ED.canvas.height+' · '+(ED.gw||'本机草稿');
+  renderToolbar();renderLeft();renderProps();applyZoom();drawOverlay();renderWidgetActions();schedulePreview()}
 
 /* 选中表格/待办/列表时，画布上方显示悬浮快捷操作（对齐官方 canvas-widget-actions） */
 function renderWidgetActions(){
   document.getElementById('widgetActions')?.remove();
   if(!ED||ED.sel.length!==1)return;
   const i=ED.sel[0],it=ED.canvas.items[i];if(!it)return;
-  if(!['todo','table','list'].includes(it.type))return;
+  if(it.calendar||!['todo','table','list'].includes(it.type))return;
   const ov=document.getElementById('overlay');if(!ov)return;
   const r=ov.getBoundingClientRect();
   const left=Math.max(8,Math.min(innerWidth-250,r.left+it.x*state.zoom));
@@ -817,7 +888,7 @@ function openZoomMenu(e){
 function closeZoomMenu(e){if(!e.target.closest('#zoomMenu'))document.getElementById('zoomMenu')?.remove()}
 function fitStage(){const st=document.getElementById('stage');if(!st||!ED)return;
   const z=Math.min((st.clientWidth-60)/ED.canvas.width,(st.clientHeight-60)/ED.canvas.height);
-  state.zoom=Math.max(1,Math.min(8,Math.floor(z*2)/2));applyZoom();drawOverlay();renderToolbar()}
+  state.zoom=Math.max(.25,Math.min(8,Math.floor(z*4)/4));applyZoom();drawOverlay();renderToolbar()}
 function toggleTheme(){ED.theme=ED.theme==='dark'?'light':'dark';document.documentElement.setAttribute('data-resolved-theme',ED.theme);renderToolbar()}
 
 /* ============ 面板宽度拖拽 ============ */
@@ -843,6 +914,7 @@ function bindCanvas(){
   function pos(e){const r=ov.getBoundingClientRect();return{x:(e.clientX-r.left)/state.zoom,y:(e.clientY-r.top)/state.zoom}}
   function hit(p){const a=ED.canvas.items;
     for(let i=a.length-1;i>=0;i--){const it=a[i],b=boxAt(i);
+      if(it.shape?.startsWith('diagonal') && ((p.x-it.x)/b.w+(p.y-it.y)/b.h<1)!==(it.shape==='diagonal-left'))continue;
       if(p.x>=it.x-3&&p.x<=it.x+b.w+3&&p.y>=it.y-3&&p.y<=it.y+b.h+3)return i}return -1}
   function onHandle(p){if(ED.sel.length!==1)return false;
     const it=ED.canvas.items[ED.sel[0]],b=boxAt(it===undefined?0:ED.sel[0]);
@@ -964,9 +1036,14 @@ window.addEventListener('keydown',e=>{
 
 /* ============ 保存 / 导出 / 预览弹窗 ============ */
 function saveWork(){try{localStorage.setItem(canvasKey(ED.gw,ED.dev),snapshot());toast('页面已保存到本机资源库（不上传设备）')}catch(e){toast('保存失败：'+e)}}
-function downloadPNG(){refreshPreview();setTimeout(()=>{const i=document.getElementById('canvasImg');
-  if(i&&i.src){const a=document.createElement('a');a.href=i.src;a.download='canvas.png';a.click();toast('PNG 已按原始分辨率导出')}},350)}
-function openDeviceEffect(){
+async function downloadPNG(){
+  clearTimeout(previewTimer);
+  const url=await refreshPreview();if(!url)return;
+  const a=document.createElement('a');a.href=url;a.download='canvas.png';a.click();toast('PNG 已按原始分辨率导出')
+}
+async function openDeviceEffect(){
+  clearTimeout(previewTimer);
+  if(!await refreshPreview())return;
   const d=document.createElement('div');d.className='dialog-backdrop';d.id='devDlg';
   d.innerHTML=`<div class="lab-dialog" style="min-width:min(560px,90vw)"><header>
     <h2>设备效果预览</h2><button class="btn" onclick="document.getElementById('devDlg').remove()">关闭</button></header>
@@ -981,24 +1058,15 @@ function openDeviceEffect(){
 }
 function devZoom(d){window._devScale=Math.max(1,Math.min(6,window._devScale+d));
   const im=document.getElementById('devImg');if(im)im.style.width=(ED.canvas.width*window._devScale)+'px'}
-function loadTemplate(){pushUndo();
-  const W=ED.canvas.width||250,H=ED.canvas.height||122,sx=W/250,sy=H/122;
-  const P=(x,y)=>[Math.round(x*sx),Math.round(y*sy)];
-  const [tx,ty]=P(12,6),[dx,dy]=P(12,34),[qx,qy]=P(12,40);
-  ED.canvas={width:W,height:H,background:1,items:[
-    {type:'text',text:'今日专注',x:tx,y:ty,size:24*Math.min(sx,sy),color:0,font:'fusion'},
-    {type:'divider',x:dx,y:dy,w:Math.round(226*sx),color:0},
-    {type:'todo',x:qx,y:qy,w:Math.round(200*sx),size:12*Math.min(sx,sy),color:0,font:'fusion',
-      cells:[['完成设计器'],['测试墨水屏'],['部署上线']],checks:[true,false,false]},
-  ]};ED.sel=[];renderAll();toast('已从模板创建独立页面')}
-
 /* ============ 下发 ============ */
 function devQuery(){return ED&&ED.dev?('?dev='+encodeURIComponent(ED.dev)):''}
-async function sendCanvas(){try{
-  ED.canvas.dev=ED.dev;
+async function sendCanvas(){
+  if(!ED.gw||!compatible(ED.canvas,selectedDevice()))return toast('请确认目标屏及画布尺寸');
+  const btn=document.getElementById('publish');btn.disabled=true;
+  try{
   const d=await api('/api/gateways/'+ED.gw+'/canvas'+devQuery(),
   {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ED.canvas)});
-  toast('已渲染下发 '+d.bytes+' 字节')}catch(e){toast('下发失败：'+e)}}
+  toast('已通过 MQTT 发送 '+d.bytes+' 字节')}catch(e){toast('下发失败：'+e.message)}finally{btn.disabled=false}}
 async function sendWeather(){try{const d=await api('/api/gateways/'+ED.gw+'/weather'+devQuery(),{method:'POST'});
   toast('天气已下发 '+d.temp+'C')}catch(e){toast('失败：'+e)}}
 async function sendCmd(cmd){try{if(ED&&ED.dev)cmd.dev=ED.dev;await api('/api/gateways/'+ED.gw+'/cmd',
@@ -1077,7 +1145,7 @@ function importCanvasFile(input){
   const rd=new FileReader();
   rd.onload=()=>{
     try{const d=JSON.parse(rd.result);const c=d.canvas||d;
-      if(!c||!Array.isArray(c.items))throw new Error('格式不兼容');
+      if(!c||!Array.isArray(c.items)||!compatible(c,selectedDevice()))throw new Error('格式或目标屏尺寸不兼容');
       pushUndo();ED.canvas=c;ED.canvas.name=c.name||d.name||'导入作品';ED.sel=[];renderAll();
       toast('作品已导入：'+(ED.canvas.name));
     }catch(e){toast('导入失败：'+e.message)}
@@ -1238,9 +1306,9 @@ function setTodoText(i,k,v){const it=ED.canvas.items[i];if(!it)return;pushUndo()
   it.cells=it.cells||[];it.cells[k]=[v];renderAll()}
 function addTodoItem(i){const it=ED.canvas.items[i];if(!it)return;pushUndo();
   it.cells=it.cells||[];it.checks=it.checks||[];
-  it.cells.push(['新待办']);it.checks.push(false);it.h=it.cells.length*20;renderAll()}
+  it.cells.push(['新待办']);it.checks.push(false);renderAll()}
 function delTodoItem(i,k){const it=ED.canvas.items[i];if(!it||it.cells.length<=1)return;pushUndo();
-  it.cells.splice(k,1);if(it.checks)it.checks.splice(k,1);it.h=it.cells.length*20;renderAll()}
+  it.cells.splice(k,1);if(it.checks)it.checks.splice(k,1);renderAll()}
 
 /* ============ 待办事项容器编辑浮层 ============ */
 function openTodoPopover(i,focusRow){
@@ -1286,7 +1354,7 @@ function commitTodoPopover(i){
   const cells=rows.map(r=>[r.querySelector('.todo-text').value]);
   const checks=rows.map(r=>r.querySelector('.todo-chk').checked);
   pushUndo();const it=ED.canvas.items[i];it.cells=cells;it.checks=checks;
-  if(it.type==='todo'&&cells.length){it.h=cells.length*20}
+  if(it.type==='todo'&&cells.length&&!it.h){it.h=cells.length*20}
   d.remove();renderAll();toast('待办事项已更新');
 }
 
@@ -1356,12 +1424,12 @@ function editItem(i,p){
     case 'todo':
       openTodoPopover(i);break;
     case 'table':
-      openCellEditor(i,p);break;
+      if(it.calendar){toast('月历按下发日期自动生成');break}openCellEditor(i,p);break;
     case 'image':
       openAssetPicker(i);break;
     case 'qrcode': case 'device': case 'weather': case 'imageslot':
       openWidgetPopover(i);break;
-    case 'rect': case 'divider': case 'line': case 'stroke':
+    case 'weatherIcon': case 'rect': case 'divider': case 'line': case 'stroke':
       toast(layerName(it)+'：在右侧属性面板编辑');renderAll();break;
     default:renderAll();
   }
@@ -1429,29 +1497,17 @@ function delAsset(id){const a=loadAssets().filter(x=>x.id!==id);saveAssets(a);re
 /* ============ 作品库 / 模板库 ============ */
 function worksKey(kind){return kind==='template'?'inktag_templates':'inktag_works'}
 function loadWorks(kind){try{return JSON.parse(localStorage.getItem(worksKey(kind))||'[]')}catch(e){return[]}}
-/* 内置预置模板（服务端），按目标屏尺寸缩放后加载为独立画布 */
+/* 内置预置模板（服务端），仅提供对应机型的原生分辨率 */
 let PRESETS=null;
 async function loadPresets(){if(PRESETS)return PRESETS;try{PRESETS=(await api('/api/canvas/presets')).presets||[]}catch(e){PRESETS=[]}return PRESETS}
 function sizeLabel(p){return p.size==='2.13'?'inktag 2.13 寸':'inktag 4.2 寸'}
-function fitCanvas(src,W,H){
-  const c=JSON.parse(JSON.stringify(src));const sx=W/(src.width||250),sy=H/(src.height||122),k=Math.min(sx,sy);
-  c.width=W;c.height=H;delete c.dev;
-  (c.items||[]).forEach(it=>{
-    if(it.x!=null)it.x=Math.round(it.x*sx);
-    if(it.y!=null)it.y=Math.round(it.y*sy);
-    if(it.w!=null)it.w=Math.max(4,Math.round(it.w*sx));
-    if(it.h!=null)it.h=Math.max(2,Math.round(it.h*sy));
-    if(it.size!=null)it.size=Math.max(6,Math.round(it.size*k));
-    if(it.points)it.points=it.points.map(([x,y])=>[Math.round(x*sx),Math.round(y*sy)]);
-  });
-  return c;
-}
 function loadPreset(id){
   const p=(PRESETS||[]).find(x=>x.id===id);if(!p)return;
-  pushUndo();ED.canvas=fitCanvas(p.canvas,ED.canvas.width||250,ED.canvas.height||122);
+  if(!compatible(p,selectedDevice()))return toast('模板与目标屏尺寸不匹配');
+  pushUndo();ED.canvas=JSON.parse(JSON.stringify(p.canvas));BOXES=[];
   ED.canvas.name=p.name;ED.sel=[];
   const d=document.getElementById('libDlg');if(d)d.remove();
-  renderAll();toast('已加载模板：'+p.name+'（'+sizeLabel(p)+'）');
+  renderAll();fitStage();toast('已加载模板：'+p.name+'（'+sizeLabel(p)+'）');
 }
 function saveWorkAs(kind){
   const title=kind==='template'?'模板名称':'页面名称';
@@ -1479,12 +1535,12 @@ async function openLibrary(kind){
   const a=loadWorks(kind);
   let built='';
   if(kind==='template'){
-    const ps=await loadPresets();
-    built=`<div class="hint" style="margin:2px 0 6px">内置模板（适配 inktag 2.13 / 4.2 寸，点击加载后可编辑、下发）：</div>
-      <div class="lib-list" style="max-height:38vh;overflow:auto">${ps.map(p=>`<div class="lib-item">
-        <span class="pill" style="flex:none">${sizeLabel(p)}</span>
-        <span class="nm">${p.name}</span>
-        <button onclick="loadPreset('${p.id}')">加载</button></div>`).join('')||'<div class="hint">暂无内置模板</div>'}</div>
+    const ps=(await loadPresets()).filter(p=>compatible(p,selectedDevice()));
+    built=`<p class="hint">${ps[0]?.model||''} · 仅列出匹配尺寸。竖版请将屏幕逆时针旋转 90°。缩略图天气为示例，下发时读取设备城市。</p>
+      <div class="preset-grid">${ps.map(p=>`<button onclick="loadPreset('${p.id}')">
+        <img loading="lazy" src="/api/canvas/presets/${p.id}/preview" alt="">
+        <b>${p.name}</b><small>${p.width} × ${p.height} · ${p.width>p.height?'横版':'竖版'}</small>
+      </button>`).join('')||'<div class="hint">暂无匹配模板</div>'}</div>
       <div class="hint" style="margin:12px 0 6px">我的模板（仅保存在本机浏览器）：</div>`;
   }
   d.innerHTML=`<div class="lab-dialog" style="min-width:min(560px,92vw)"><header>
@@ -1502,6 +1558,7 @@ async function openLibrary(kind){
 }
 function loadWork(kind,id){
   const w=loadWorks(kind).find(x=>x.id===id);if(!w)return;
+  if(!compatible(w.canvas,selectedDevice()))return toast('作品与目标屏尺寸不匹配');
   pushUndo();ED.canvas=w.canvas;ED.canvas.name=w.name;ED.sel=[];
   const d=document.getElementById('libDlg');if(d)d.remove();
   renderAll();toast('已打开本地作品：'+w.name);
@@ -1513,10 +1570,11 @@ async function route(){await loadFonts();const h=location.hash;
   if(h.startsWith('#/gw/')){
     const path=h.slice(5),q=path.indexOf('?');
     const id=decodeURIComponent(q>=0?path.slice(0,q):path);
-    const dev=q>=0?decodeURIComponent(new URLSearchParams(path.slice(q+1)).get('dev')||''):'';
+    const dev=q>=0?new URLSearchParams(path.slice(q+1)).get('dev')||'':'';
     await renderDetail(id,dev);
-  }else await renderList()}
+  }else {++previewSeq;clearTimeout(previewTimer);clearTimeout(window._autoSaveT);ED=null;await renderList()}}
 window.addEventListener('hashchange',route);
+window.addEventListener('focus',()=>{if(ED)refreshPreview()});
 route();
 </script>
 </body>

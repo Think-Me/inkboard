@@ -16,8 +16,8 @@ import { SCREENS } from "../frames.js";
 import { parseTodo } from "../screens/todo.js";
 import { renderCanvas, renderTodo } from "./canvas.js";
 import { type Canvas as CanvasDef } from "./types.js";
-import { tagBatteryPercent } from "./db.js";
-import { renderWeather, fetchWeather } from "./weather.js";
+import { prepareCanvas } from "./templateData.js";
+import { PRESET_TEMPLATES } from "./presets.js";
 import { resizeNearest, dither2bpp } from "./image.js";
 
 const note = (text: string, w: number, h: number): CanvasDef => ({
@@ -25,9 +25,23 @@ const note = (text: string, w: number, h: number): CanvasDef => ({
   items: [{ type: "text", text, x: 8, y: Math.round(h / 2) - 6, size: 12, color: 0, font: "fusion" }],
 });
 
-/** A 2bpp frame for `mode` drawn for a tag's panel. */
+export function savedDesign(db: Db, d: Device): CanvasDef | undefined {
+  const raw = asDevice(d.mac, () => getSetting(db, "mode:freeform", ""));
+  try { return raw ? JSON.parse(raw) : undefined; } catch { return undefined; }
+}
+
+/** A 2bpp frame drawn for the physical tag. */
 export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: string): Promise<Uint8Array> {
   const w = panel.width, h = panel.height;
+  if (mode === "freeform") {
+    return asDevice(d.mac, async () => {
+      const def = savedDesign(db, d);
+      if (!def?.items?.length) return renderCanvas(note("还没设计画布", w, h), panel);
+      if (Math.max(def.width, def.height) !== w || Math.min(def.width, def.height) !== h)
+        throw new Error("自由排版画布与价签尺寸不匹配");
+      return renderCanvas(await prepareCanvas(db, def, d), panel);
+    });
+  }
   // 4.2" (400×300) is as capable as an inkboard screen: use the full layout (icons,
   // Chinese labels, forecast, humidity curve) via the same pipeline as canvasFor().
   if (w >= 400) {
@@ -40,29 +54,16 @@ export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: stri
     });
   }
   // 2.13" (250×122): compact gateway canvas rendering (full layouts overflow on it).
+  if (["calendar", "datecard", "clock", "weather"].includes(mode)) {
+    const kind = mode === "weather" ? "weather-paper" : mode === "datecard" ? "weather-date-card" : mode + "-native";
+    const preset = PRESET_TEMPLATES.find(p => p.id === kind + "-2.13")!;
+    return asDevice(d.mac, async () => renderCanvas(await prepareCanvas(db, preset.canvas, d), panel));
+  }
   switch (mode) {
-    case "weather": {
-      try {
-        const { temp, code } = await fetchWeather(process.env.WEATHER_LAT ?? "30.6918", process.env.WEATHER_LON ?? "111.2860");
-        return renderWeather(temp, code, w, h, process.env.WEATHER_CITY ?? "");
-      } catch { return renderCanvas(note("天气暂不可用", w, h), panel); }
-    }
     case "todo": {
       const cfg = asDevice(d.mac, () => getModeConfig(db, "todo", SCREENS.todo.config!));
       const rows = parseTodo(cfg.list).flatMap((g) => g.items.map((it) => ({ text: it.text, done: it.done })));
       return rows.length ? renderTodo(rows, w, h) : renderCanvas(note("没有待办", w, h), panel);
-    }
-    case "freeform": {
-      const v = asDevice(d.mac, () => getSetting(db, "mode:freeform", ""));
-      let def: CanvasDef | undefined;
-      try { def = v ? JSON.parse(v) as CanvasDef : undefined; } catch { /* ignore */ }
-      if (!def) return renderCanvas(note("还没设计画布", w, h), panel);
-      // a battery widget on the canvas shows the tag's real charge (0–4 bars)
-      if (d.battery_v) {
-        const lvl = Math.max(0, Math.min(4, Math.round(tagBatteryPercent(Math.round(d.battery_v * 1000)) / 25)));
-        for (const it of def.items) if (it.type === "device" && it.device === "battery") it.preview = String(lvl);
-      }
-      return renderCanvas({ ...def, width: w, height: h }, panel);
     }
     case "messages": {
       const m = asDevice(d.mac, () => messagesFor(db, d.mac))[0];

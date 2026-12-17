@@ -9,7 +9,9 @@ import { orientedPanel, isOrientation } from "./panels.js";
 import { compatRoutes } from "./api/compat.js";
 import { v1Routes } from "./api/v1.js";
 import { renderScreen, prepareScreen, SCREENS } from "./frames.js";
-import { previewPng } from "./render/pack.js";
+import { renderTagFrame, savedDesign } from "./gateway/tagRender.js";
+import { toNative } from "./render/orient.js";
+import { previewPng, unpack2bpp } from "./render/pack.js";
 import { photoEditorRoutes } from "./admin/photoEditor.js";
 import { modesRoutes } from "./admin/modesPage.js";
 import { todoRoutes } from "./admin/todoPage.js";
@@ -48,9 +50,8 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
   app.route("/", compatRoutes(db, opts));
   app.route("/", v1Routes(db, opts));
 
-  // ink-gateway (Ai-M61 + BLE tags): public device/designer API + MQTT link
+  // ink-gateway (Ai-M61 + BLE tags): signed-in designer API + MQTT link
   initGatewayDb(db);
-  gatewayApiRoutes(app, db);
   startGatewayMqtt(db);
 
   app.get("/healthz", (c) => c.json({ ok: true }));
@@ -59,6 +60,7 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
   const tester: User | undefined = opts.testUser
     ? listUsers(db).find((u) => u.admin) ?? createUser(db, "tester", "tester-password") : undefined;
   app.use("*", authMiddleware(db, tester && (() => tester)));
+  gatewayApiRoutes(app, db);
   authRoutes(app, db);               // setup, login, pairing, users
 
   // Preview of a mode on a panel type, in the panel's measured colours (admin pages).
@@ -77,6 +79,11 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
     // ?dev=<mac>: with that screen's content and font
     const dev = c.req.query("dev") ? getOwnDevice(db, c.req.query("dev")!) : undefined;
     const draw = async () => {
+      if (dev?.gateway_id && dev.panel === panel.id && (screen === "freeform" || panel.id === "tag213")) {
+        const design = screen === "freeform" ? savedDesign(db, dev) : undefined;
+        const pixels = unpack2bpp(await renderTagFrame(db, dev, panel, screen), panel);
+        return design && design.height > design.width ? toNative(pixels, "portrait-flip") : pixels;
+      }
       const extra = await prepareScreen(db, screen, now, params);
       const o = c.req.query("o") ?? (dev && getSettings(db, dev).orientation);
       return renderScreen(orientedPanel(panel, isOrientation(o) ? o : undefined), { ...extra, now, font: c.req.query("font") ?? (dev && getSettings(db, dev).font) }, screen);

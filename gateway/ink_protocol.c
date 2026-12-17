@@ -207,6 +207,7 @@ void ink_protocol_start(void)
     int status;
     uint16_t frame_size, write_payload;
 
+    g_screen_vw = g_screen_vh = 0;
     status = ink_command(INK_CMD_HELLO, NULL, 0, buf, &len, 5000);
     if (status != 0) {
         LOG_E("HELLO failed status=%d\r\n", status);
@@ -256,6 +257,11 @@ void ink_protocol_start(void)
         uint16_t vy = buf[11] | (buf[12] << 8);
         uint16_t vw = buf[13] | (buf[14] << 8);
         uint16_t vh = buf[15] | (buf[16] << 8);
+        if (!vw || !vh || (uint32_t)vx + vw > w || (uint32_t)vy + vh > h ||
+            (uint32_t)w * h > IMG_MAX * 4u) {
+            LOG_E("unsupported screen profile %dx%d\r\n", w, h);
+            return;
+        }
         g_screen_w = w;
         g_screen_h = h;
         g_screen_vx = vx;
@@ -332,6 +338,11 @@ static void ink_do_clear(void)
 
 /* ---------------- 图片分片接收 ---------------- */
 
+void ink_canvas_size(int *width, int *height)
+{
+    render_canvas_size(g_screen_vw, g_screen_vh, g_screen_transform, width, height);
+}
+
 void ink_image_begin(void)
 {
     g_img_rx_len = 0;
@@ -344,7 +355,7 @@ int ink_image_append(const uint8_t *data, uint16_t len)
 
     render_canvas_size(g_screen_vw, g_screen_vh, g_screen_transform, &cw, &ch);
     expected = (cw * ch + 3) / 4;
-    if ((int)g_img_rx_len + len > expected) {
+    if (expected > IMG_MAX || (int)g_img_rx_len + len > expected) {
         return -1;
     }
     memcpy(g_canvas + g_img_rx_len, data, len);
@@ -382,7 +393,7 @@ static void ink_do_image_end(void)
 
     render_canvas_size(g_screen_vw, g_screen_vh, g_screen_transform, &cw, &ch);
     expected = (cw * ch + 3) / 4;
-    if ((int)g_img_rx_len != expected) {
+    if (expected <= 0 || expected > IMG_MAX || (uint32_t)g_screen_w * g_screen_h > IMG_MAX * 4u || (int)g_img_rx_len != expected) {
         LOG_E("image size mismatch: %d != %d\r\n", (int)g_img_rx_len, expected);
         return;
     }

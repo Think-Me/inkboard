@@ -16,9 +16,10 @@ import { parseTodo } from "../screens/todo.js";
 import { sleepSeconds } from "../schedule.js";
 import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
-import { pushTagFrame } from "../gateway/push.js";
-import { tagBatteryPercent } from "../gateway/db.js";
+import { requestDisplay } from "../gateway/push.js";
+import { tagBatteryPercent, lastFrame } from "../gateway/db.js";
 import { renderTagFrame } from "../gateway/tagRender.js";
+import { toNative } from "../render/orient.js";
 import { previewPng, unpack2bpp } from "../render/pack.js";
 import { ORIENTATIONS, isPortrait, screenLabel } from "../panels.js";
 
@@ -113,7 +114,13 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     if (d.gateway_id) {
       // echo the mode actually pushed to the tag (same as 正在播放), not its playlist
       const mode = d.last_mode ?? pickMode(db, d, now(), false).mode;
-      canvas = unpack2bpp(await renderTagFrame(db, d, panel, mode), panel);
+      const cached = lastFrame(db, d.mac);
+      if (cached && cached.frame.length === panel.width * panel.height / 4) {
+        const sent = unpack2bpp(cached.frame, panel);
+        canvas = cached.portrait ? toNative(sent, "portrait-flip") : sent;
+      } else {
+        canvas = unpack2bpp(await renderTagFrame(db, d, panel, mode), panel);
+      }
     } else {
       ({ canvas } = await canvasFor(db, d, panel, now()));
     }
@@ -210,9 +217,9 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     }, cur));
     const also = arr("also").map((m) => getOwnDevice(db, m)).filter((x): x is Device => !!x && x.mac !== d.mac);
     for (const o of also) { const os = getSettings(db, o); saveSettings(db, o.mac, sanitizeSettings({ playlist, order, rotate, pin: os.pin }, os)); }
-    pushTagFrame(db, d.mac); // a BLE tag shows the new playlist immediately
-    for (const o of also) pushTagFrame(db, o.mac);
-    return c.redirect(withFlash(`/devices/${d.mac}`, also.length ? `已保存，并应用到 ${also.length} 块其他屏` : "已保存，屏幕下次刷新时生效"));
+    const tags = [d, ...also].filter(t => t.gateway_id);
+    const results = await Promise.all(tags.map(t => requestDisplay(db, t)));
+    return c.redirect(withFlash(`/devices/${d.mac}`, ["已保存", ...new Set(results)].join("，")));
   });
 
   // 设备: name, font, live mode
@@ -245,16 +252,15 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     const mode = String(b.mode ?? "");
     if (SCREENS[mode]) {
       saveSettings(db, d.mac, { ...getSettings(db, d), pin: { mode, ...pinUntil(String(b.for ?? "once"), now()) } });
-      if (String(b.act ?? "") === "now") pushTagFrame(db, d.mac); // a BLE tag shows it immediately
-    }
-    const msg = String(b.act ?? "") === "now" ? `已立即显示「${modeName(mode)}」` : `下次刷新时显示「${modeName(mode)}」`;
+    } else return c.notFound();
+    const msg = String(b.act ?? "") === "now" ? await requestDisplay(db, d) : `下次刷新时显示「${modeName(mode)}」`;
     return c.redirect(safeBack(b.back, withFlash(`/devices/${d.mac}`, msg)));
   });
 
-  app.post("/admin/devices/:mac/unpin", (c) => {
+  app.post("/admin/devices/:mac/unpin", async (c) => {
     const d = own(c);
     if (d) saveSettings(db, d.mac, { ...getSettings(db, d), pin: undefined });
-    return c.redirect(d ? `/devices/${d.mac}` : "/");
+    return c.redirect(d ? withFlash(`/devices/${d.mac}`, await requestDisplay(db, d)) : "/");
   });
 
   app.post("/admin/devices/:mac/approve", (c) => {
@@ -298,7 +304,7 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
           <select name="for">${opts("once", [["once", "显示一次"], ["1h", "1 小时"], ["3h", "3 小时"], ["today", "到今天结束"], ["forever", "直到取消"]])}</select>
           <button name="act" value="pin">临时显示</button>
           <button name="act" value="now" class="primary">立即显示</button></form>
-        <p class="muted small" style="margin-bottom:0">屏幕在休眠，改动在它下次醒来（定时或按 RESET）时生效。</p>
+        <p class="muted small" style="margin-bottom:0">${d.gateway_id ? "立即显示通过 MQTT 发送。临时显示会等到下次推送。" : "实时模式下约每 5 秒检查刷新请求。休眠中的设备需等到定时唤醒或手动唤醒。"}</p>
       </section>
       <form method="post" action="/admin/devices/${d.mac}" class="stack">
         <section class="card"><h2>播放列表</h2>
@@ -347,7 +353,7 @@ async function contentTab(db: Db, d: Device, s: DeviceSettings, now: Date, cityQ
   const panel = panelOf(d);
   const several = listDevices(db).length > 1;
   const shown = [...s.playlist.map((i) => i.mode), ...(s.pin ? [s.pin.mode] : [])];
-  const modes = [...new Set([...shown, ...(shown.includes("dashboard") ? ["agenda", "todo"] : [])])].filter((m) => SCREENS[m]);
+  const modes = [...new Set([...shown, ...(d.gateway_id ? ["weather"] : []), ...(shown.includes("dashboard") ? ["agenda", "todo"] : [])])].filter((m) => SCREENS[m]);
   const back = (m: string) => `/devices/${d.mac}?tab=content#c-${m}`;
   let found: Place[] = [], searchError = "";
   if (cityQuery) { try { found = await searchPlaces(cityQuery); } catch (e) { searchError = e instanceof Error ? e.message : String(e); } }
@@ -357,7 +363,7 @@ async function contentTab(db: Db, d: Device, s: DeviceSettings, now: Date, cityQ
     const group = syncGroup(db, d.mac, m);
     const synced = group.slice(1);
     // 日程 / 待办 shown only because the 看板 uses them: say so (they are not in the playlist)
-    const forDash = !shown.includes(m) ? html`<span class="pill">看板用到，不在播放列表中</span>` : "";
+    const forDash = !shown.includes(m) ? html`<span class="pill">${d.gateway_id && m === "weather" ? "价签模板天气设置" : "看板用到，不在播放列表中"}</span>` : "";
     const pill = forDash ? forDash : !hasContent(m) ? "" : synced.length ? html`<span class="pill acc">与 ${names(db, synced)} 同步</span>` : several ? html`<span class="pill">仅本屏</span>` : "";
     const editor = contentEditor(db, d, m, now, back(m), { cityQuery, found, searchError });
     const sync = hasContent(m) && several ? html`<details style="margin-top:14px"><summary>多屏同步${synced.length ? `（${synced.length} 块）` : ""}</summary>

@@ -1,190 +1,179 @@
-// Built-in canvas presets ported from InkTag's /create templates (solar2ain.github.io/ink-tag).
-// The upstream gallery generates 411 entries = 12 base templates x 13 panel sizes; the two
-// sizes relevant here are zkc21b (250x122) and zkc42b (400x300). Photo templates only exist
-// at >=400x300 upstream, so they are 4.2" only. Each preset is an ordinary designer canvas
-// (see types.ts), so it can be edited, previewed and pushed by the existing pipeline.
-import { type Canvas, type CanvasItem } from "./types.js";
+// InkTag WebUI catalog (solar2ain/ink-tag, 0eee0a6). These are InkBoard
+// canvas layouts, in logical pixels. Never resize a saved document on load.
+import type { Canvas, CanvasItem } from "./types.js";
 
 export type PresetSize = "2.13" | "4.2";
-
 export interface Preset {
   id: string;
   name: string;
   size: PresetSize;
+  model: "ZKC21B" | "ZKC42B";
   width: number;
   height: number;
   canvas: Canvas;
 }
 
-const SZ = { "2.13": { w: 250, h: 122 }, "4.2": { w: 400, h: 300 } } as const;
+const names = {
+  "schedule-week": "一周课表", "todo-today": "今日待办", "todo-focus": "专注清单",
+  "business-minimal": "极简名片", "wifi-guest": "访客 Wi-Fi",
+  "photo-caption": "图片与题注", "photo-diptych": "双图故事", "photo-grid": "四格相册",
+  "photo-diagonal": "斜切双拼", "photo-rounded-grid": "圆角四拼", "photo-circles": "圆形双拼",
+  "calendar-native": "预置日历", "clock-native": "预置时钟",
+  "weather-paper": "报纸天气站", "weather-date-card": "日期牌",
+};
+type Kind = keyof typeof names;
 
-const text = (x: number, y: number, t: string, size: number, color = 0, extra: Partial<CanvasItem> = {}): CanvasItem =>
-  ({ type: "text", x, y, text: t, size, color, font: "fusion", ...extra });
-const rect = (x: number, y: number, w: number, h: number, color = 0): CanvasItem =>
-  ({ type: "rect", x, y, w, h, color });
-const divider = (x: number, y: number, w: number): CanvasItem => ({ type: "divider", x, y, w, color: 0 });
-const qr = (x: number, y: number, side: number, data: string): CanvasItem =>
-  ({ type: "qrcode", x, y, w: side, h: side, data });
-const todo = (x: number, y: number, w: number, rows: string[], size = 12): CanvasItem =>
-  ({ type: "todo", x, y, w, size, color: 0, font: "fusion", cells: rows.map((r) => [r]), checks: rows.map(() => false) });
-const table = (x: number, y: number, w: number, h: number, cells: string[][]): CanvasItem =>
-  ({ type: "table", x, y, w, h, cells, color: 0, font: "fusion" });
-const image = (x: number, y: number, w: number, h: number): CanvasItem =>
-  ({ type: "image", x, y, w, h, dither: "hybrid" });
+function layout(kind: Kind, w: number, h: number): CanvasItem[] {
+  const small = Math.max(w, h) === 250, portrait = w < h;
+  const m = small ? 5 : 14, inner = w - 2 * m, bottom = h - (small ? 18 : 20);
+  const items: CanvasItem[] = [];
+  const text = (x: number, y: number, width: number, value: string, size = 12, color = 0, align = "left") =>
+    items.push({ type: "text", x, y, w: width, size, text: value, color, align, font: "fusion" });
+  const center = (y: number, value: string, size = 12, color = 0) => text(m, y, inner, value, size, color, "center");
+  const line = (y: number, x = m, width = inner) => items.push({ type: "divider", x, y, w: width, color: 0 });
+  const heading = (value: string) => { text(m, m, inner, value, small ? 12 : 24, 3); line(small ? 23 : 48); };
+  const photo = (x: number, y: number, width: number, height: number, shape?: CanvasItem["shape"]) =>
+    items.push({ type: "image", x, y, w: width, h: height, fit: "cover", shape, dither: "hybrid", color: 1 });
 
-type Builder = (w: number, h: number, s: PresetSize) => CanvasItem[];
+  if (kind === "schedule-week") {
+    if (!small) heading("一周课表");
+    const y = small ? m : 58;
+    const rows = [
+      ["节", "周一", "周二", "周三", "周四", "周五"],
+      ["1", "语文", "数学", "英语", "数学", "语文"], ["2", "数学", "语文", "数学", "语文", "英语"],
+      ["3", "英语", "体育", "美术", "英语", "科学"], ["4", "科学", "音乐", "语文", "体育", "数学"],
+      ["5", "体育", "英语", "科学", "音乐", "班会"], ["6", "阅读", "自习", "体育", "阅读", "美术"],
+    ];
+    items.push({ type: "table", x: m, y, w: inner, h: bottom - y, cells: rows, header: true });
+  } else if (kind.startsWith("todo-")) {
+    const focus = kind === "todo-focus", compact = small && !focus;
+    if (!compact) heading(focus ? "今日专注" : "今日待办");
+    if (!small && !focus) text(w - 150, 22, 135, "{{shortDate}}  {{weekday}}", 12, 0, "right");
+    const y = compact ? m : small ? 28 : 60;
+    const rows = focus ? ["完成要事", "阅读片刻", "散步放松"] : ["整理今日计划", "确认会议时间", "完成项目文档", "下班前回复邮件", "晚饭后散步"];
+    const width = focus && !portrait ? Math.floor(inner * .56) : inner;
+    const height = focus && portrait ? Math.floor((bottom - y) * .54) : bottom - y;
+    items.push({ type: "todo", x: m, y, w: width, h: height, size: small ? 12 : 24,
+      cells: rows.map(r => [r]), checks: rows.map((_, i) => !focus && i === 0) });
+    if (focus) {
+      const x = portrait ? m : m + width + 4, top = portrait ? y + height + 6 : y;
+      text(x, top, w - m - x, "随手记", small ? 12 : 24, 3);
+      const gap = small ? 22 : 40;
+      for (let yy = top + gap; yy < bottom; yy += gap) line(yy, x, w - m - x);
+    }
+  } else if (kind === "business-minimal" || kind === "wifi-guest") {
+    const wifi = kind === "wifi-guest";
+    const side = small ? (portrait ? 98 : 96) : 172;
+    const x = portrait ? Math.floor((w - side) / 2) : w - m - side;
+    const y = portrait ? bottom - side : Math.floor((bottom - side) / 2);
+    const width = portrait ? inner : x - m - 4;
+    const lines = wifi ? ["访客 Wi-Fi", "INKTAG-STUDIO", "扫码连接"] : ["LIN MO  林默", "产品设计", "inktag.dev", "hello@inktag.dev"];
+    const gap = Math.floor((portrait ? y - m : bottom - m) / lines.length);
+    lines.forEach((s, i) => text(m, m + i * gap + Math.max(0, Math.floor((gap - (small ? 12 : 24)) / 2)), width, s,
+      !small && (i === 0 || wifi) ? 24 : 12, i === 0 || i === 2 ? 3 : 0, portrait ? "center" : "left"));
+    items.push({ type: "qrcode", x, y, w: side, h: side, data: wifi ? "WIFI:T:WPA;S:INKTAG-STUDIO;P:inktag1234;;" : "https://inktag.dev" });
+  } else if (kind.startsWith("photo-")) {
+    if (kind === "photo-caption") {
+      photo(m, m, inner, bottom - 54 - m);
+      text(m, bottom - 47, inner, "A QUIET AFTERNOON", 24);
+      text(m, bottom - 15, inner, "2026.09  /  SHANGHAI", 12, 3);
+    } else {
+      const grid = kind.includes("grid"), diagonal = kind === "photo-diagonal";
+      heading(grid ? "生活切片" : "两段时光");
+      const top = 58, avail = bottom - top;
+      if (grid) {
+        const a = Math.floor((inner - 8) / 2), b = Math.floor((avail - 8) / 2);
+        for (let i = 0; i < 4; i++) photo(m + (i % 2) * (a + 8), top + (i >> 1) * (b + 8), a, b, kind.includes("rounded") ? "rounded" : undefined);
+      } else if (diagonal) {
+        photo(m, top, inner, avail, "diagonal-left");
+        photo(m, top, inner, avail, "diagonal-right");
+      } else {
+        const a = portrait ? inner : Math.floor((inner - 8) / 2), b = (portrait ? Math.floor((avail - 8) / 2) : avail) - 20;
+        for (let i = 0; i < 2; i++) {
+          const x = m + (portrait ? 0 : i * (a + 8)), y = top + (portrait ? i * (b + 28) : 0);
+          const side = Math.min(a, b);
+          if (kind === "photo-circles") photo(x + Math.floor((a - side) / 2), y + Math.floor((b - side) / 2), side, side, "ellipse");
+          else photo(x, y, a, b);
+          text(x, y + b + 4, a, i ? "02 / EVENING" : "01 / MORNING", 12, 0, "center");
+        }
+      }
+    }
+  } else if (kind === "calendar-native") {
+    const y = small ? 20 : 54;
+    center(m, "{{month}}   {{lunar}}", small ? 12 : 24, 3);
+    items.push({ type: "table", x: m, y, w: inner, h: h - y - 3, calendar: true, header: true });
+  } else if (kind === "clock-native") {
+    center(m, "{{date}}   {{weekday}}", small ? 12 : 24);
+    center(small ? 19 : 74, "{{time}}", small ? 60 : 108, 3);
+    line(small ? 88 : 215);
+    center(small ? 98 : 232, "{{lunar}}", small ? 12 : 24);
+  } else if (kind === "weather-date-card") {
+    const stack = portrait, width = stack ? inner : Math.floor(inner * .43);
+    text(m, m, width, "{{month}}", small ? 12 : 24, 0, "center");
+    text(m, small ? 23 : 55, width, "{{day}}", small ? 48 : 108, 3, "center");
+    text(m, small ? 80 : 185, width, "{{weekday}}", small ? 12 : 24, 0, "center");
+    const x = stack ? m : m + width, a = stack ? inner : inner - width;
+    const top = stack ? (small ? 115 : 230) : (small ? 7 : 42);
+    const gap = small ? 24 : 39;
+    ["{{lunar}}", "{{city}}  {{sky}}", "{{temp}}", "{{range}}"].forEach((v,i) =>
+      text(x, top + i * gap, a, v, i === 2 ? (small ? 24 : 36) : small ? 12 : 24, i === 2 ? 3 : 0, "center"));
+  } else {
+    const icon = (x: number, y: number, side: number) => items.push({ type: "weatherIcon", x, y, w: side, h: side });
+    if (small) {
+      text(m, m, inner, "{{date}}", 12, 3);
+      text(m, 22, inner, "{{weekday}}");
+      text(m, 22, inner, "{{lunar}}", 12, 3, "right");
+      line(40);
+      if (portrait) {
+        center(48, "{{temp}}", 36);
+        icon(39, 91, 44);
+        center(144, "{{city}}", 12, 3);
+        center(164, "{{sky}}");
+        center(188, "湿度 {{humidity}}");
+        center(210, "{{wind}}");
+      } else {
+        text(m, m, inner, "{{city}}", 12, 3, "right");
+        text(m, 50, 106, "{{temp}}", 36);
+        icon(113, 49, 48);
+        text(165, 48, 80, "{{sky}}", 12, 3);
+        text(165, 68, 80, "湿度 {{humidity}}");
+        text(165, 88, 80, "{{wind}}");
+      }
+    } else {
+      text(m, m, inner, "{{city}}", 12, 3);
+      text(m, m, inner, "{{date}}  {{weekday}}  {{lunar}}", 12, 0, "right");
+      line(36);
+      icon(m, 46, 64);
+      text(91, 42, portrait ? 190 : 152, "{{temp}}", 48);
+      text(91, 103, 150, "{{sky}}", 12, 3);
+      if (!portrait) text(255, 55, 130, "{{forecast}}");
+      text(m, 130, 90, "{{feels}}");
+      center(130, "湿度 {{humidity}}");
+      text(m, 130, inner, "{{wind}}", 12, 0, "right");
+      line(152);
+      text(m, 162, 110, "24小时气温", 12, 3);
+      text(m, 162, inner, "{{range}}", 12, 0, "right");
+      items.push({ type: "stroke", trend: true, x: m, y: 185, w: inner, h: portrait ? 115 : 91, thickness: 2, color: 0 });
+      if (portrait) { line(316); text(m, 326, inner, "{{forecast}}", 12, 0, "center"); }
+    }
+  }
+  return items;
+}
 
-/** 12 base templates; photo kinds are 4.2" only (upstream skips them below 400x300). */
-const BASE: { id: string; name: string; photo?: boolean; build: Builder }[] = [
-  { id: "weather-date-card", name: "日期牌", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, 8, "18", big(0.3), 3, { bold: true }),
-      text(w - 130, 16, "星期日", big(0.09)),
-      text(w - 130, 40, "农历九月初九", big(0.06)),
-      rect(12, big(0.42), w - 24, 2, 0),
-      text(12, big(0.46), "宜昌 · 晴 22℃", big(0.07)),
-      text(12, big(0.6), "今天 18℃ / 26℃", big(0.06)),
-    ];
-  } },
-  { id: "weather-paper", name: "报纸天气站", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, 6, "天气", big(0.07), 3, { bold: true }),
-      text(12, big(0.16), "22°", big(0.26), 0, { bold: true }),
-      text(w - 150, big(0.22), "湿度 68%", big(0.07)),
-      rect(12, big(0.5), w - 24, 2, 0),
-      text(12, big(0.54), "24小时气温", big(0.06)),
-      rect(12, big(0.64), w - 24, big(0.16), 2),
-      text(12, big(0.84), "18℃    20℃    24℃    22℃", big(0.05)),
-    ];
-  } },
-  { id: "calendar-native", name: "日历", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, 6, "2026 / 09", big(0.09), 3, { bold: true }),
-      text(w - 70, 6, "25", big(0.14), 0, { bold: true }),
-      text(12, big(0.18), "一  二  三  四  五  六  日", big(0.05)),
-      table(12, big(0.24), w - 24, big(0.66), [
-        ["1", "2", "3", "4", "5", "6", "7"],
-        ["8", "9", "10", "11", "12", "13", "14"],
-        ["15", "16", "17", "18", "19", "20", "21"],
-        ["22", "23", "24", "25", "26", "27", "28"],
-      ]),
-    ];
-  } },
-  { id: "clock-native", name: "时钟", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, big(0.12), "14:28", big(0.3), 0, { bold: true, font: "zpix" }),
-      text(12, big(0.56), "9月25日 星期五", big(0.08)),
-      text(12, big(0.74), "24℃ 晴", big(0.07), 3),
-    ];
-  } },
-  { id: "schedule-week", name: "一周课表", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, 6, "课程表", big(0.1), 3, { bold: true }),
-      text(w - 96, 10, "三年二班", big(0.06)),
-      table(12, big(0.16), w - 24, big(0.76), [
-        ["时间", "周一", "周二", "周三"],
-        ["08:00", "数学", "英语", "语文"],
-        ["10:00", "物理", "化学", "数学"],
-        ["14:00", "体育", "历史", "美术"],
-      ]),
-    ];
-  } },
-  { id: "todo-today", name: "今日待办", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, 6, "今日待办", big(0.11), 3, { bold: true }),
-      divider(12, big(0.18), w - 24),
-      todo(14, big(0.22), w - 28, ["固件测试", "项目评审", "回复邮件"], big(0.07)),
-    ];
-  } },
-  { id: "todo-focus", name: "专注清单", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, 6, "今日专注", big(0.13), 0, { bold: true }),
-      divider(12, big(0.27), w - 24),
-      todo(14, big(0.32), w - 28, ["完成设计器", "测试墨水屏", "部署上线"], big(0.07)),
-      text(12, h - big(0.14), "随手记：把重要的事放前面", big(0.05), 3),
-    ];
-  } },
-  { id: "business-minimal", name: "极简名片", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    const side = big(0.42);
-    return [
-      text(12, 10, "LIN MO", big(0.16), 3, { bold: true }),
-      text(12, big(0.22), "林 默", big(0.11), 3, { bold: true }),
-      text(12, big(0.4), "产品设计 / PRODUCT DESIGN", big(0.055)),
-      divider(12, big(0.56), big(1.15)),
-      text(12, big(0.63), "inktag.dev", big(0.065), 3),
-      text(12, big(0.78), "hello@inktag.dev", big(0.055)),
-      qr(w - side - 12, big(0.26), side, "https://inktag.dev"),
-    ];
-  } },
-  { id: "wifi-guest", name: "访客 Wi-Fi", build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    const side = big(0.46);
-    return [
-      text(12, 8, "GUEST WIFI", big(0.12), 3, { bold: true }),
-      text(12, big(0.28), "INKTAG-STUDIO", big(0.09), 0, { bold: true }),
-      text(12, big(0.48), "密码：welcome2026", big(0.06)),
-      text(12, big(0.66), "扫码连接", big(0.07), 3),
-      qr(w - side - 12, big(0.24), side, "WIFI:T:WPA;S:INKTAG-STUDIO;P:welcome2026;;"),
-    ];
-  } },
-  { id: "photo-caption", name: "图片与题注", photo: true, build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    return [
-      text(12, 6, "PHOTO", big(0.08), 3, { bold: true }),
-      image(12, big(0.16), w - 24, big(0.62)),
-      text(12, h - big(0.2), "A quiet afternoon", big(0.07)),
-      text(w - 90, h - big(0.12), "2026.09", big(0.05), 3),
-    ];
-  } },
-  { id: "photo-diptych", name: "双图故事", photo: true, build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    const iw = Math.round((w - 36) / 2);
-    return [
-      text(12, 6, "两段时光", big(0.08), 3, { bold: true }),
-      image(12, big(0.18), iw, big(0.6)),
-      image(24 + iw, big(0.18), iw, big(0.6)),
-      text(12, h - big(0.16), "图片 1", big(0.055)),
-      text(24 + iw, h - big(0.16), "图片 2", big(0.055)),
-    ];
-  } },
-  { id: "photo-grid", name: "四格相册", photo: true, build: (w, h) => {
-    const big = (s: number) => Math.round(Math.min(w, h) * s);
-    const iw = Math.round((w - 36) / 2), ih = Math.round((h - big(0.3)) / 2);
-    return [
-      text(12, 6, "生活切片 · 四格相册", big(0.08), 3, { bold: true }),
-      image(12, big(0.16), iw, ih),
-      image(24 + iw, big(0.16), iw, ih),
-      image(12, big(0.2) + ih, iw, ih),
-      image(24 + iw, big(0.2) + ih, iw, ih),
-    ];
-  } },
-];
-
-function build(): Preset[] {
-  const out: Preset[] = [];
-  for (const b of BASE) {
-    for (const size of ["2.13", "4.2"] as PresetSize[]) {
-      if (b.photo && size === "2.13") continue; // photo templates are 4.2" only
-      const { w, h } = SZ[size];
-      out.push({
-        id: `${b.id}-${size}`,
-        name: b.name,
-        size,
-        width: w,
-        height: h,
-        canvas: { background: 1, width: w, height: h, items: b.build(w, h, size) },
+export const PRESET_TEMPLATES: Preset[] = [];
+for (const size of ["2.13", "4.2"] as const) {
+  const small = size === "2.13";
+  for (const kind of Object.keys(names) as Kind[]) {
+    if (small && kind.startsWith("photo-")) continue;
+    for (const portrait of [false, true]) {
+      if (portrait && (kind.endsWith("-native") || kind === "schedule-week")) continue;
+      const width = portrait ? (small ? 122 : 300) : (small ? 250 : 400);
+      const height = portrait ? (small ? 250 : 400) : (small ? 122 : 300);
+      PRESET_TEMPLATES.push({
+        id: kind + "-" + size + (portrait ? "-portrait" : ""), name: names[kind], size,
+        model: small ? "ZKC21B" : "ZKC42B", width, height,
+        canvas: { width, height, background: 1, items: layout(kind, width, height) },
       });
     }
   }
-  return out;
 }
-
-export const PRESET_TEMPLATES: Preset[] = build();

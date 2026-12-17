@@ -3,7 +3,7 @@
 // Enabled only when MQTT_BROKER is set (the inkboard-only install needs no broker).
 import mqtt from "mqtt";
 import type { Db } from "../db.js";
-import { upsertGateway, upsertTagDevice } from "./db.js";
+import { upsertGateway, upsertTagDevice, tagWithSize } from "./db.js";
 import { type TagDevice } from "./types.js";
 
 let client: mqtt.MqttClient | undefined;
@@ -32,8 +32,9 @@ export function startGatewayMqtt(db: Db): void {
     if (kind === "status") {
       try {
         const s = JSON.parse(payload.toString()) as { gw?: string; content?: string; devices?: TagDevice[] };
-        upsertGateway(db, gwId, s.content ?? "", s.devices ?? []);
-        for (const tag of s.devices ?? []) upsertTagDevice(db, gwId, tag);
+        const tags = (s.devices ?? []).map(tag => tagWithSize(db, gwId, tag));
+        upsertGateway(db, gwId, s.content ?? "", tags);
+        for (const tag of tags) upsertTagDevice(db, gwId, tag);
       } catch (e) {
         console.warn(`[gateway] status parse fail ${gwId}: ${e instanceof Error ? e.message : e}`);
       }
@@ -75,6 +76,16 @@ export function buildImageCommands(dev: string, data: Uint8Array, contentType: s
 
 /** Streams a 2bpp image to a gateway (a target `dev`, empty = the gateway's default). */
 export async function publishImage(gwId: string, dev: string, data: Uint8Array, contentType: string): Promise<boolean> {
+  // The gateway owns a single image assembly buffer. Never interleave two streams.
+  const prev = queues.get(gwId) ?? Promise.resolve(true);
+  const next = prev.catch(() => false).then(() => stream(gwId, dev, data, contentType));
+  queues.set(gwId, next);
+  try { return await next; }
+  finally { if (queues.get(gwId) === next) queues.delete(gwId); }
+}
+
+const queues = new Map<string, Promise<boolean>>();
+async function stream(gwId: string, dev: string, data: Uint8Array, contentType: string) {
   for (const cmd of buildImageCommands(dev, data, contentType)) {
     if (!publishCommand(gwId, cmd)) return false;
     if (cmd.cmd === "img_c") await new Promise((r) => setTimeout(r, 20)); // gap between chunks

@@ -22,6 +22,12 @@ export interface CanvasItem {
   thickness?: number;
   data?: string; // image base64 (may carry a data: prefix) / QR content
   dither?: string; // hybrid/bayer/quantize/none
+  shape?: "ellipse" | "rounded" | "diagonal-left" | "diagonal-right";
+  header?: boolean;
+  calendar?: boolean;
+  today?: number;
+  trend?: boolean;
+  isDay?: boolean;
   fit?: string; // contain/cover/stretch
   runs?: TextRun[];
   device?: string; // clock/calendar/battery
@@ -65,6 +71,8 @@ export interface TagDevice {
   h?: number;
   /** Battery voltage in millivolts (CR2450 coin cell). */
   battery_mv?: number;
+  /** Size selected by the user instead of reported by the gateway. */
+  manualSize?: boolean;
   /** WiFi/BLE signal strength in dBm. */
   rssi?: number;
 }

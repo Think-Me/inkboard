@@ -71,8 +71,13 @@ export function compatRoutes(db: Db, opts: AppOptions): Hono {
     return c.json({ is_focus_listening: false, is_always_active: d ? getSettings(db, d).live : false });
   });
 
-  app.get("/api/device/:mac/state", (c) =>
-    c.json({ runtime_mode: "interval", pending_refresh: false, pending_mode: "" }));
+  app.get("/api/device/:mac/state", (c) => {
+    const mac = c.req.param("mac");
+    if (!authorized(mac, c.req.header("X-Device-Token"))) return c.json({ error: "unauthorized" }, 401);
+    const d = getDevice(db, mac)!;
+    return c.json({ runtime_mode: getSettings(db, d).live ? "active" : "interval",
+      pending_refresh: d.refresh_request > 0, pending_mode: "" }, 200, { "Cache-Control": "no-store" });
+  });
 
   // Accepted and ignored: runtime mode reports, portal config upload.
   app.post("/api/device/:mac/runtime", (c) => c.json({ ok: true }));
@@ -102,6 +107,11 @@ export function compatRoutes(db: Db, opts: AppOptions): Hono {
     const { frame, settings } = await frameFor(db, device, panel, now, {
       advance: true, prefer2bpp: bpp >= 2, ctx: { mac: device.mac, batteryV, rssi, requestNo: device.requests },
     });
+    // Only a completed frame consumes the request, never a state poll. A new
+    // request arriving during an async weather fetch must remain pending.
+    if (device.refresh_request && settings) db.prepare(
+      "UPDATE device SET refresh_request = 0 WHERE mac = ? AND refresh_request = ?"
+    ).run(device.mac, device.refresh_request);
     const schedule = settings?.schedule ?? opts.schedule;
     const headers = {
       "Content-Type": frame.contentType,

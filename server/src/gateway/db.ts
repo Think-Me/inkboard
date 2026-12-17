@@ -2,7 +2,7 @@
 // MQTT; the server stores the last-seen state and the admin-configured todo list and
 // heartbeat interval. "online" is derived from last_seen (offline after 60s).
 import type { Db } from "../db.js";
-import { getDevice, normalizeMac } from "../db.js";
+import { getDevice, normalizeMac, rawSetting } from "../db.js";
 import { randomBytes } from "node:crypto";
 import { type Gateway, type TagDevice, type TodoItem } from "./types.js";
 import { tagPanel } from "./panel.js";
@@ -11,6 +11,11 @@ export const OFFLINE_AFTER_SEC = 60;
 
 export function initGatewayDb(db: Db): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS tag_frame (
+      mac TEXT PRIMARY KEY REFERENCES device(mac) ON DELETE CASCADE,
+      frame BLOB NOT NULL,
+      portrait INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS gateway (
       id            TEXT PRIMARY KEY,
       last_seen     INTEGER NOT NULL DEFAULT 0,
@@ -78,6 +83,15 @@ export function tagMac(gwId: string, tagMac: string): string {
   return normalizeMac(`tag:${gwId}:${tagMac}`);
 }
 
+export function tagWithSize(db: Db, gwId: string, tag: TagDevice): TagDevice {
+  if (tag.w && tag.h && !tag.manualSize) return tag;
+  // Some old gateways report only a BLE advertising name, even for a 4.2" tag.
+  const model = rawSetting(db, "tag-size:" + tagMac(gwId, tag.mac)) ?? tag.name;
+  if (/zkc42b/i.test(model)) return { ...tag, w: 400, h: 300, manualSize: true };
+  if (/zkc21b/i.test(model)) return { ...tag, w: 250, h: 122, manualSize: true };
+  return tag;
+}
+
 /**
  * Registers / refreshes a BLE tag as a logical device (a "screen" in the device table),
  * so the overview, todo/messages/photo editors and the render path all treat it like any
@@ -122,8 +136,14 @@ export function tagBatteryPercent(mv: number): number {
   return 100;
 }
 
-/** Records the mode last pushed to a device (tags are push-only; used for the overview echo). */
-export function setLastMode(db: Db, mac: string, mode: string): void {
+/** Keep the pixels sent to the gateway, including the original viewing direction. */
+export function lastFrame(db: Db, mac: string) {
+  return db.prepare("SELECT frame, portrait FROM tag_frame WHERE mac = ?").get(mac) as
+    { frame: Uint8Array; portrait: number } | undefined;
+}
+
+export function setLastMode(db: Db, mac: string, mode: string, frame: Uint8Array, portrait = false): void {
+  db.prepare("INSERT OR REPLACE INTO tag_frame(mac, frame, portrait) VALUES (?, ?, ?)").run(mac, frame, Number(portrait));
   db.prepare("UPDATE device SET last_mode = ? WHERE mac = ?").run(mode, mac);
 }
 
@@ -133,6 +153,7 @@ export function setLastMode(db: Db, mac: string, mode: string): void {
  * another (online) gateway has its own record and is left untouched.
  */
 export function deleteGateway(db: Db, id: string): void {
+  db.prepare("DELETE FROM tag_frame WHERE mac IN (SELECT mac FROM device WHERE gateway_id = ?)").run(id);
   db.prepare("DELETE FROM device WHERE gateway_id = ?").run(id);
   db.prepare("DELETE FROM gateway WHERE id = ?").run(id);
 }

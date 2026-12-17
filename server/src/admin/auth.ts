@@ -13,7 +13,7 @@ import {
 import { CSS } from "./layout.js";
 
 const COOKIE = "inkboard_session";
-const PUBLIC = /^\/(api\/|healthz$|login$|setup$|favicon)/;
+const PUBLIC = /^\/(healthz$|login$|setup$|favicon)/;
 
 export const userOf = (c: Context): User => c.get("user" as never) as User;
 

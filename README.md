@@ -7,10 +7,11 @@
 3.98 寸黑白黄红3D打印外壳和硬件可以参考：https://makerworld.com.cn/zh/models/3248056
 4.2 寸黑白红3D打印外壳和硬件可以参考：https://makerworld.com.cn/zh/models/2462405
 
-仓库分三块：
+仓库主要目录：
 
 - `server/` 后端。TypeScript 写的，用 Hono 和 Node 自带的 SQLite，不需要另装数据库，Docker 一条命令就能起来。网页后台针对手机做过，可以多人、多屏，每块屏有自己的播放列表和内容，也可以几块屏同步。
 - `firmware/` 固件。在 [InkSight](https://github.com/datascale-ai/inksight) 的固件上改的，支持 ESP32-C3、WROOM-32E 和 S3。
+- `gateway/` Ai-M61 蓝牙网关。通过 MQTT 向 ZKC21B 与 ZKC42B 下发画面，详见[蓝牙价签模板与联调](docs/蓝牙价签模板.md)。
 - `docs/使用说明.md` 从刷固件、配网到日常使用的说明，给家里人看的。
 
 ## 实物

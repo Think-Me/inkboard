@@ -38,6 +38,7 @@ export interface Device {
   gateway_id: string | null;
   /** The mode last pushed to the device (tags are push-only; for the overview echo). */
   last_mode: string | null;
+  refresh_request: number;
 }
 
 export type Db = DatabaseSync;
@@ -107,6 +108,7 @@ export function openDb(path: string): Db {
   if (!cols.includes("enabled")) db.exec("ALTER TABLE photo ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
   // per-device settings / rotation state (added with playlists)
   const dcols = (db.prepare("PRAGMA table_info(device)").all() as { name: string }[]).map((c) => c.name);
+  if (!dcols.includes("refresh_request")) db.exec("ALTER TABLE device ADD COLUMN refresh_request INTEGER NOT NULL DEFAULT 0");
   if (!dcols.includes("settings")) db.exec("ALTER TABLE device ADD COLUMN settings TEXT");
   if (!dcols.includes("state")) db.exec("ALTER TABLE device ADD COLUMN state TEXT");
   // multi-user: devices and photos belong to a user

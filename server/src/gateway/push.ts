@@ -1,13 +1,13 @@
 // Pushes a tag's current frame (its playlist + content, rendered by the shared inkboard
 // renderer) to its gateway over MQTT. Tags are push-only (unlike ESP32 screens that poll
 // /api/render), so content edits call this to make the change appear on the tag.
-import type { Db } from "../db.js";
+import type { Db, Device } from "../db.js";
 import { getDevice } from "../db.js";
 import { panelOf } from "../deviceFrame.js";
-import { pickMode } from "../data/devices.js";
+import { pickMode, getSettings } from "../data/devices.js";
 import { publishImage } from "./mqtt.js";
-import { setLastMode } from "./db.js";
-import { renderTagFrame } from "./tagRender.js";
+import { setLastMode, getGateway } from "./db.js";
+import { renderTagFrame, savedDesign } from "./tagRender.js";
 
 /** inkboard mode -> gateway content type (an informational tag for the gateway). */
 const CONTENT_TYPE: Record<string, string> = {
@@ -20,14 +20,35 @@ export function tagRawMac(mac: string): string {
 }
 
 /** Renders `mac` (a tag) and streams it to its gateway. Non-tag devices are ignored. */
-export async function pushTagFrame(db: Db, mac: string): Promise<boolean> {
+export async function pushTagFrame(db: Db, mac: string, send = publishImage): Promise<boolean> {
   const d = getDevice(db, mac);
   if (!d?.gateway_id) return false;
   const panel = panelOf(d);
   if (!panel) return false;
-  const { mode } = pickMode(db, d, new Date(), false);
-  // small-screen rendering: inkboard's layouts overflow on a 2.13" tag
+  const gw = getGateway(db, d.gateway_id);
+  const tag = gw?.devices.find(t => t.mac.toUpperCase() === tagRawMac(d.mac));
+  if (!gw?.online || !tag || tag.w !== panel.width || tag.h !== panel.height) return false;
+  const writes: (() => void)[] = [];
+  const { mode } = pickMode(db, d, new Date(), true, write => writes.push(write));
+  const design = mode === "freeform" ? savedDesign(db, d) : undefined;
   const frame = await renderTagFrame(db, d, panel, mode);
-  setLastMode(db, mac, mode); // remember what the tag shows, for the overview echo
-  return publishImage(d.gateway_id, tagRawMac(mac), frame, CONTENT_TYPE[mode] ?? "canvas");
+  if (!await send(d.gateway_id, tag.mac, frame, CONTENT_TYPE[mode] ?? "canvas")) return false;
+  // Don't overwrite edits made while the network request was in flight.
+  if (getDevice(db, mac)?.settings === d.settings) for (const write of writes) write();
+  setLastMode(db, mac, mode, frame, !!design && design.height > design.width);
+  return true;
+}
+
+/** BLE pushes a frame now. Wi-Fi devices check for this flag over HTTP. */
+export async function requestDisplay(db: Db, d: Device): Promise<string> {
+  if (!d.gateway_id) {
+    db.prepare("UPDATE device SET refresh_request = refresh_request + 1 WHERE mac = ?").run(d.mac);
+    return getSettings(db, d).live ? "已请求刷新，等待设备轮询" : "已排队，设备在线轮询或下次唤醒时更新";
+  }
+  try {
+    return await pushTagFrame(db, d.mac) ? "已通过 MQTT 发送" : "未发送，请检查网关、价签和 MQTT 连接";
+  } catch (e) {
+    console.warn("[gateway] push failed", e);
+    return "未发送，请检查画布尺寸及内容";
+  }
 }

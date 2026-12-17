@@ -102,7 +102,8 @@ static int b64_decode(const char *in, uint8_t *out, int out_max)
 {
     static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     int len = (int)strlen(in);
-    int val = 0, bits = 0, j = 0;
+    uint32_t val = 0;
+    int bits = 0, j = 0;
     int i;
 
     for (i = 0; i < len; i++) {
@@ -149,6 +150,13 @@ static void handle_command(const char *msg, int len)
         return;
     }
 
+    /* This firmware owns one active BLE connection. A stale command must
+     * never draw the previous device's frame on the newly connected tag. */
+    if (json_str(buf, "dev", arg, sizeof(arg)) == 0 && arg[0] &&
+        (!ble_is_ready() || (strcmp(arg, ble_get_device_mac()) != 0 &&
+                             strcmp(arg, ble_get_device_name()) != 0))) {
+        return;
+    }
     if (strcmp(cmd, "refresh") == 0) {
         LOG_I("cmd: refresh\r\n");
         ink_refresh_now();
@@ -220,10 +228,12 @@ void mqtt_publish_status(void)
     const char *dev_name = ble_get_device_name();
     const char *dev_mac = ble_get_device_mac();
 
-    if (dev_name[0]) {
+    int w, h;
+    ink_canvas_size(&w, &h);
+    if (ble_is_ready() && dev_name[0] && w > 0 && h > 0) {
         snprintf(json, sizeof(json),
-                 "{\"gw\":\"%s\",\"online\":true,\"content\":\"%s\",\"devices\":[{\"name\":\"%s\",\"mac\":\"%s\"}]}",
-                 MQTT_GW_ID, g_current_content, dev_name, dev_mac);
+                 "{\"gw\":\"%s\",\"online\":true,\"content\":\"%s\",\"devices\":[{\"name\":\"%s\",\"mac\":\"%s\",\"w\":%d,\"h\":%d}]}",
+                 MQTT_GW_ID, g_current_content, dev_name, dev_mac, w, h);
     } else {
         snprintf(json, sizeof(json),
                  "{\"gw\":\"%s\",\"online\":true,\"content\":\"%s\",\"devices\":[]}",

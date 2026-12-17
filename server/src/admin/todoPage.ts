@@ -12,7 +12,7 @@ import { SCREENS } from "../frames.js";
 import { parseTodo, serializeTodo, type TodoGroup } from "../screens/todo.js";
 import { panelOf } from "../deviceFrame.js";
 import { getSettings } from "../data/devices.js";
-import { pushTagFrame } from "../gateway/push.js";
+import { requestDisplay } from "../gateway/push.js";
 import { page, icon } from "./layout.js";
 
 const MAX_GROUPS = 20, MAX_ITEMS = 60;
@@ -147,8 +147,7 @@ export function todoRoutes(app: Hono, db: Db): void {
   app.post("/admin/todo-refresh", async (c) => {
     const d = getOwnDevice(db, String((await c.req.parseBody()).dev ?? ""));
     if (!d) return c.redirect("/todo");
-    await pushTagFrame(db, d.mac);
-    return c.redirect(withFlash(`/todo?dev=${encodeURIComponent(d.mac)}`, d.gateway_id ? "已刷新" : "这块屏会在下次刷新时更新"));
+    return c.redirect(withFlash(`/todo?dev=${encodeURIComponent(d.mac)}`, await requestDisplay(db, d)));
   });
 
   app.get("/todo", (c) => {

@@ -104,8 +104,8 @@ const inflights = new Map<string, Promise<WeatherData | undefined>>();
  * The cache's age is on the real clock, not `now`: a test date (or one moved back) would
  * otherwise date a fetch in the future, and that cache would then never look old.
  */
-export async function getWeather(db: Db, _now?: Date): Promise<WeatherData | undefined> {
-  const place = getPlace(db);
+export async function getWeather(db: Db, _now?: Date, fallback?: Place): Promise<WeatherData | undefined> {
+  const place = getPlace(db) ?? fallback;
   if (!place) return undefined;
   const key = `${place.lat},${place.lon}`;
   let memo = memos.get(key);

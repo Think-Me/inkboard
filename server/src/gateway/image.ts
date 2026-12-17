@@ -61,7 +61,7 @@ export function dither2bpp(img: RgbImage): Uint8Array {
       let li = 0;
       for (let i = 1; i < 4; i++) if (Math.abs(levels[i] - old) < Math.abs(levels[li] - old)) li = i;
       const val = colors[li];
-      out[idx >> 2] |= val << (6 - (x & 3) * 2);
+      out[idx >> 2] |= val << (6 - (idx & 3) * 2);
       const err = old - levels[li];
       if (x + 1 < w) gray[idx + 1] += err * 7 / 16;
       if (y + 1 < h) {
@@ -94,12 +94,14 @@ function nearestInk(r: number, g: number, b: number): Ink {
 }
 
 /** Draws an image item (already given w x h) dithered onto the canvas, as canvas.go. */
-export function ditherImageToCanvas(c: Canvas, src: RgbImage, x0: number, y0: number, w: number, h: number, algo: string, bg: Ink): void {
+export function ditherImageToCanvas(c: Canvas, src: RgbImage, x0: number, y0: number, w: number, h: number, algo: string, bg: Ink, fit?: string): void {
   const sw = src.width, sh = src.height;
   if (sw === 0 || sh === 0) return;
+  const scale = fit === "cover" ? Math.max(w / sw, h / sh) : Math.min(w / sw, h / sh);
+  const crop = fit === "cover" || fit === "contain";
   const sample = (x: number, y: number): [number, number, number] => {
-    const sx = Math.min(sw - 1, Math.floor(x * sw / w));
-    const sy = Math.min(sh - 1, Math.floor(y * sh / h));
+    const sx = Math.min(sw - 1, Math.max(0, Math.floor(crop ? (x + .5 - w/2) / scale + sw/2 : x * sw / w)));
+    const sy = Math.min(sh - 1, Math.max(0, Math.floor(crop ? (y + .5 - h/2) / scale + sh/2 : y * sh / h)));
     const o = (sy * sw + sx) * 3;
     return [src.rgb[o], src.rgb[o + 1], src.rgb[o + 2]];
   };
@@ -109,6 +111,7 @@ export function ditherImageToCanvas(c: Canvas, src: RgbImage, x0: number, y0: nu
   c.rect(x0, y0, x0 + w, y0 + h, bg);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
+      if (fit === "contain" && (Math.abs(x + .5 - w/2) > sw*scale/2 || Math.abs(y + .5 - h/2) > sh*scale/2)) continue;
       const [r, g, b] = sample(x, y);
       let ink: Ink;
       if (algo === "hybrid") {

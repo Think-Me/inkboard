@@ -136,13 +136,13 @@ export function activeItems(s: DeviceSettings, now: Date): PlaylistItem[] {
  * The mode the device shows at `now`. `advance` (a real device request, not a preview)
  * moves the "every refresh" rotation on and uses up a one-refresh pin.
  */
-export function pickMode(db: Db, device: Pick<Device, "mac" | "settings" | "state">, now: Date, advance: boolean): { mode: string; pinned: boolean } {
+export function pickMode(db: Db, device: Pick<Device, "mac" | "settings" | "state">, now: Date, advance: boolean, commit: (write: () => void) => void = write => write()): { mode: string; pinned: boolean } {
   const s = getSettings(db, device);
   if (s.pin && (s.pin.once || !s.pin.until || now < new Date(s.pin.until))) {
-    if (advance && s.pin.once) saveSettings(db, device.mac, { ...s, pin: undefined });
+    if (advance && s.pin.once) commit(() => saveSettings(db, device.mac, { ...s, pin: undefined }));
     return { mode: s.pin.mode, pinned: true };
   }
-  if (s.pin && advance) saveSettings(db, device.mac, { ...s, pin: undefined }); // expired
+  if (s.pin && advance) commit(() => saveSettings(db, device.mac, { ...s, pin: undefined })); // expired
   const items = activeItems(s, now);
   const n = items.length;
   if (n === 1 || s.order === "single") return { mode: items[0].mode, pinned: false };
@@ -153,7 +153,7 @@ export function pickMode(db: Db, device: Pick<Device, "mac" | "settings" | "stat
     if (!advance) k = Math.max(0, prev);
     else if (s.order === "random") k = (Math.max(0, prev) + 1 + Math.floor(Math.random() * (n - 1))) % n; // never the same twice
     else k = (prev + 1) % n;
-    if (advance) db.prepare("UPDATE device SET state = ? WHERE mac = ?").run(JSON.stringify({ cursor: k, lastMode: items[k].mode }), device.mac);
+    if (advance) commit(() => db.prepare("UPDATE device SET state = ? WHERE mac = ?").run(JSON.stringify({ cursor: k, lastMode: items[k].mode }), device.mac));
   } else {
     const localMin = Math.floor((now.getTime() - now.getTimezoneOffset() * 60_000) / 60_000);
     const slot = Math.floor(localMin / s.rotate);

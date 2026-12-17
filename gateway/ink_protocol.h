@@ -56,6 +56,7 @@ void ink_refresh_now(void);
 void ink_clear(void);
 
 /* 图片分片接收：begin 重置，append 追加（写画布缓冲），end 校验并传图 */
+void ink_canvas_size(int *width, int *height);
 void ink_image_begin(void);
 int ink_image_append(const uint8_t *data, uint16_t len);
 void ink_image_end(void);
