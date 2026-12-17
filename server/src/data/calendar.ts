@@ -237,11 +237,26 @@ const LIION_CURVE: [number, number][] = [
 
 /** Battery percentage from millivolts (single Li-ion cell). */
 export function batteryLevel(mv: number): number {
-  if (mv <= LIION_CURVE[0][0]) return 0;
-  for (let i = 1; i < LIION_CURVE.length; i++) {
-    const [v1, p1] = LIION_CURVE[i];
+  return interpolateCharge(mv, LIION_CURVE);
+}
+
+// CR2450 (3 V Li-MnO2 coin cell) of the BLE tags: 3.0 V full, 2.3 V empty.
+const COIN_CURVE: [number, number][] = [
+  [2300, 0], [2400, 5], [2500, 15], [2600, 30], [2700, 50], [2800, 70], [2900, 90], [3000, 100],
+];
+
+/** Battery percentage for a 3 V coin cell (BLE tag). */
+export function coinCellLevel(mv: number): number {
+  return interpolateCharge(mv, COIN_CURVE);
+}
+
+/** Charge percent from a voltage look-up curve. Below the curve = 0, above = 100. */
+function interpolateCharge(mv: number, curve: [number, number][]): number {
+  if (mv <= curve[0][0]) return 0;
+  for (let i = 1; i < curve.length; i++) {
+    const [v1, p1] = curve[i];
     if (mv <= v1) {
-      const [v0, p0] = LIION_CURVE[i - 1];
+      const [v0, p0] = curve[i - 1];
       return Math.round(p0 + ((mv - v0) * (p1 - p0)) / (v1 - v0));
     }
   }

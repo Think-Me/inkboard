@@ -5,7 +5,7 @@ import type { Canvas } from "./canvas.js";
 import { type BitmapFont, glyphFor, rasterize } from "./bdf.js";
 import { fonts, bigFont, type BigFamily } from "./fonts.js";
 import { Ink } from "../panels.js";
-import { batteryLevel } from "../data/calendar.js";
+import { batteryLevel, coinCellLevel } from "../data/calendar.js";
 
 /** A font plus the u8g2 metrics the reference layout is computed with. */
 export interface RefFont { f: BitmapFont; ascent: number; descent: number }
@@ -100,7 +100,8 @@ export function drawBatteryIcon(c: Canvas, x: number, y: number, volts: number):
   const mv = Math.round(volts * 1000);
   const iw = 20;
   const bx = x - iw;
-  const level = batteryLevel(mv);
+  // CR2450 coin cell (BLE tag, ≤3.0 V) vs Li-ion pack (≥3.3 V): use the right curve.
+  const level = mv <= 3100 ? coinCellLevel(mv) : batteryLevel(mv);
   c.rect(bx, y, bx + iw, y + 10, Ink.White);
   c.frame(bx, y, bx + iw, y + 10, Ink.Black);
   c.rect(bx + iw, y + 4, bx + iw + 2, y + 6, Ink.Black);

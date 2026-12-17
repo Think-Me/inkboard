@@ -142,7 +142,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
           <code class="mac" title="MAC 地址">${isTag ? macTail(tagRaw) : d.mac}</code>
           ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : ""}</div>${status(d, s, t)}</div>
         <p class="muted small" style="margin:8px 0 12px">正在播放：${current}</p>
-        ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png" alt="当前画面"></a>` : ""}
+        ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + (d.last_seen ?? ""))}" alt="当前画面"></a>` : ""}
         <div class="stats"><div class="stat"><small>电量</small><b>${isTag ? (d.battery_v ? `${tagBatteryPercent(Math.round(d.battery_v * 1000))}%` : "—") : battery(d.battery_v)}</b></div>
           <div class="stat"><small>信号</small><b>${isTag ? (d.rssi ? signal(d.rssi) : "—") : signal(d.rssi)}</b></div>
           <div class="stat"><small>${isTag ? "最近心跳" : "下次刷新"}</small><b>${isTag ? (d.last_seen ? ago(d.last_seen, t) : "—") : (nw ? hm(nw) : "—")}</b></div></div>
@@ -290,7 +290,7 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
   return {
     html: html`<div class="cols">
       <section class="card"><h2>现在显示</h2>
-        ${hasPanel ? html`<div class="screen${tall(s)}"><img class="preview" src="/preview/device/${d.mac}.png" alt="当前画面"></div>` : html`<p class="muted">设备还没报告屏幕型号。</p>`}
+        ${hasPanel ? html`<div class="screen${tall(s)}"><img class="preview" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + (d.last_seen ?? ""))}" alt="当前画面"></div>` : html`<p class="muted">设备还没报告屏幕型号。</p>`}
         ${s.pin ? html`<div class="flash spread" style="margin:14px 0 0"><span>临时显示：<b>${pinText}</b></span>
           <form method="post" action="/admin/devices/${d.mac}/unpin"><button>恢复播放列表</button></form></div>` : ""}
         <form method="post" action="/admin/devices/${d.mac}/pin" class="row" style="margin-top:14px">
