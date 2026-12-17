@@ -6,7 +6,7 @@ import { Ink, type Panel } from "../panels.js";
 import { resolveTones } from "../render/dither.js";
 import { toNative } from "../render/orient.js";
 import { pack2bpp, previewPng } from "../render/pack.js";
-import { measure, glyphFor } from "../render/bdf.js";
+import { measure, glyphFor, lineHeight } from "../render/bdf.js";
 import { faceForFont } from "./fonts.js";
 import { tagPanel } from "./panel.js";
 import { ditherImageToCanvas, decodeImageData } from "./image.js";
@@ -166,7 +166,10 @@ function drawTable(cv: Canvas, item: CanvasItem): void {
         cv.rect(x, y, x + 1, y1, inkOf(item.color));
       }
       while (t && measure(font, t) > x1 - x - 2) t = t.slice(0,-1);
-      cv.text(font, t, x + Math.floor((x1 - x - measure(font,t)) / 2), y + Math.floor((y1 - y - 12) / 2),
+      // Fusion's nominal 12px glyphs sit inside a 16px line box. The old
+      // 12px offset put their bottom strokes on the next grid line.
+      const box = !item.calendar && cv.width === 250 ? lineHeight(font) : 12;
+      cv.text(font, t, x + Math.floor((x1 - x - measure(font,t)) / 2), y + Math.floor((y1 - y - box) / 2),
         highlight ? Ink.White : item.calendar && (c === 0 || c === 6) ? Ink.Red : inkOf(item.color));
     }
   }

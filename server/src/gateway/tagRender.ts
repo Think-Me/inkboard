@@ -31,7 +31,7 @@ export function savedDesign(db: Db, d: Device): CanvasDef | undefined {
 }
 
 /** A 2bpp frame drawn for the physical tag. */
-export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: string): Promise<Uint8Array> {
+export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: string, now = new Date()): Promise<Uint8Array> {
   const w = panel.width, h = panel.height;
   if (mode === "freeform") {
     return asDevice(d.mac, async () => {
@@ -39,13 +39,12 @@ export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: stri
       if (!def?.items?.length) return renderCanvas(note("还没设计画布", w, h), panel);
       if (Math.max(def.width, def.height) !== w || Math.min(def.width, def.height) !== h)
         throw new Error("自由排版画布与价签尺寸不匹配");
-      return renderCanvas(await prepareCanvas(db, def, d), panel);
+      return renderCanvas(await prepareCanvas(db, def, d, now), panel);
     });
   }
   // 4.2" (400×300) is as capable as an inkboard screen: use the full layout (icons,
   // Chinese labels, forecast, humidity curve) via the same pipeline as canvasFor().
   if (w >= 400) {
-    const now = new Date();
     return asDevice(d.mac, async () => {
       const settings = getSettings(db, d);
       const extra = await prepareScreen(db, mode, now);
@@ -57,7 +56,7 @@ export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: stri
   if (["calendar", "datecard", "clock", "weather"].includes(mode)) {
     const kind = mode === "weather" ? "weather-paper" : mode === "datecard" ? "weather-date-card" : mode + "-native";
     const preset = PRESET_TEMPLATES.find(p => p.id === kind + "-2.13")!;
-    return asDevice(d.mac, async () => renderCanvas(await prepareCanvas(db, preset.canvas, d), panel));
+    return asDevice(d.mac, async () => renderCanvas(await prepareCanvas(db, preset.canvas, d, now), panel));
   }
   switch (mode) {
     case "todo": {
@@ -75,7 +74,7 @@ export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: stri
     }
     case "photo": {
       const p = asDevice(d.mac, () => {
-        const id = currentPhotoId(db, new Date());
+        const id = currentPhotoId(db, now);
         return id ? loadPhoto(db, id) : undefined;
       });
       return p ? dither2bpp(resizeNearest(p.image, w, h)) : renderCanvas(note("相册为空", w, h), panel);

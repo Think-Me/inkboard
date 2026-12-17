@@ -120,7 +120,7 @@ function layout(kind: Kind, w: number, h: number): CanvasItem[] {
   } else {
     const icon = (x: number, y: number, side: number) => items.push({ type: "weatherIcon", x, y, w: side, h: side });
     if (small) {
-      text(m, m, inner, "{{date}}", 12, 3);
+      text(m, m, portrait ? inner : 95, "{{date}}", 12, 3);
       text(m, 22, inner, "{{weekday}}");
       text(m, 22, inner, "{{lunar}}", 12, 3, "right");
       line(40);
@@ -132,7 +132,7 @@ function layout(kind: Kind, w: number, h: number): CanvasItem[] {
         center(188, "湿度 {{humidity}}");
         center(210, "{{wind}}");
       } else {
-        text(m, m, inner, "{{city}}", 12, 3, "right");
+        text(105, m, 140, "{{city}}", 12, 3, "right");
         text(m, 50, 106, "{{temp}}", 36);
         icon(113, 49, 48);
         text(165, 48, 80, "{{sky}}", 12, 3);

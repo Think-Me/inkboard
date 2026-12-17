@@ -9,6 +9,7 @@ import { getOwnDevice, getSetting, setSetting, setRawSetting } from "../db.js";
 import { asDevice } from "../data/content.js";
 import { prepareCanvas, resolveCanvas, galleryWeather } from "./templateData.js";
 import { listGateways, getGateway, setTodoItems, setHeartbeatSec, tagMac, setLastMode, upsertTagDevice, tagWithSize } from "./db.js";
+import { sendTagImage } from "./wire.js";
 import { publishCommand, publishImage } from "./mqtt.js";
 import { renderCanvas, renderCanvasPng, measureItems, weatherDesc, renderTodo } from "./canvas.js";
 import { fetchWeather, renderWeather } from "./weather.js";
@@ -82,7 +83,7 @@ export function gatewayApiRoutes(app: Hono, db: Db, send = publishImage): void {
     const { w, h } = targetSize(db, gwId, dev);
     const data = processImage(buf, w, h);
     if (!data) return c.text("process image", 400);
-    const ok = await send(gwId, dev, data, "image");
+    const ok = await sendTagImage(db, send, gwId, dev, data, "image");
     if (ok) markTagMode(db, gwId, dev, "photo", data);
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);
   });
@@ -100,7 +101,7 @@ export function gatewayApiRoutes(app: Hono, db: Db, send = publishImage): void {
     setTodoItems(db, gwId, items);
     const { w, h } = targetSize(db, gwId, dev);
     const data = renderTodo(items, w, h);
-    const ok = await send(gwId, dev, data, "todo");
+    const ok = await sendTagImage(db, send, gwId, dev, data, "todo");
     if (ok) markTagMode(db, gwId, dev, "todo", data);
     return ok ? c.json({ status: "ok", bytes: data.length }) : c.text("publish fail", 500);
   });
@@ -145,7 +146,7 @@ export function gatewayApiRoutes(app: Hono, db: Db, send = publishImage): void {
       return c.text("画布与目标屏尺寸不匹配，请重新选择模板或检查网关尺寸上报", 422);
     const resolved = await asDevice(d.mac, () => prepareCanvas(db, canvas, d));
     const data = renderCanvas(resolved);
-    if (!await send(gwId, tag.mac, data, "canvas")) return c.text("MQTT 未连接或发送中断", 503);
+    if (!await sendTagImage(db, send, gwId, tag.mac, data, "canvas")) return c.text("MQTT 未连接或发送中断", 503);
     asDevice(d.mac, () => setSetting(db, "mode:freeform", JSON.stringify(canvas)));
     setLastMode(db, d.mac, "freeform", data, canvas.height > canvas.width);
     return c.json({ status: "ok", bytes: data.length });
@@ -162,7 +163,7 @@ export function gatewayApiRoutes(app: Hono, db: Db, send = publishImage): void {
     catch (e) { return c.text(`fetch weather: ${e instanceof Error ? e.message : e}`, 500); }
     const { w, h } = targetSize(db, gwId, dev);
     const data = renderWeather(temp, code, w, h, city);
-    const ok = await send(gwId, dev, data, "weather");
+    const ok = await sendTagImage(db, send, gwId, dev, data, "weather");
     if (ok) markTagMode(db, gwId, dev, "weather", data);
     return ok ? c.json({ status: "ok", temp: `${temp}`, bytes: data.length }) : c.text("publish fail", 500);
   });

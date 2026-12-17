@@ -5,6 +5,7 @@ import type { Db, Device } from "../db.js";
 import { getDevice } from "../db.js";
 import { panelOf } from "../deviceFrame.js";
 import { pickMode, getSettings } from "../data/devices.js";
+import { sendTagImage } from "./wire.js";
 import { publishImage } from "./mqtt.js";
 import { setLastMode, getGateway } from "./db.js";
 import { renderTagFrame, savedDesign } from "./tagRender.js";
@@ -20,22 +21,24 @@ export function tagRawMac(mac: string): string {
 }
 
 /** Renders `mac` (a tag) and streams it to its gateway. Non-tag devices are ignored. */
-export async function pushTagFrame(db: Db, mac: string, send = publishImage): Promise<boolean> {
+export async function pushTagFrame(db: Db, mac: string, send = publishImage, now = new Date()): Promise<boolean> {
   const d = getDevice(db, mac);
   if (!d?.gateway_id) return false;
   const panel = panelOf(d);
   if (!panel) return false;
-  const gw = getGateway(db, d.gateway_id);
+  const gw = getGateway(db, d.gateway_id, now.getTime());
   const tag = gw?.devices.find(t => t.mac.toUpperCase() === tagRawMac(d.mac));
   if (!gw?.online || !tag || tag.w !== panel.width || tag.h !== panel.height) return false;
   const writes: (() => void)[] = [];
-  const { mode } = pickMode(db, d, new Date(), true, write => writes.push(write));
+  const { mode } = pickMode(db, d, now, true, write => writes.push(write));
   const design = mode === "freeform" ? savedDesign(db, d) : undefined;
-  const frame = await renderTagFrame(db, d, panel, mode);
-  if (!await send(d.gateway_id, tag.mac, frame, CONTENT_TYPE[mode] ?? "canvas")) return false;
+  const frame = await renderTagFrame(db, d, panel, mode, now);
+  const current = getDevice(db, mac);
+  if (!current || current.settings !== d.settings || current.tag_sent_at !== d.tag_sent_at || current.owner_id !== d.owner_id) return false;
+  if (!await sendTagImage(db, send, d.gateway_id, tag.mac, frame, CONTENT_TYPE[mode] ?? "canvas")) return false;
   // Don't overwrite edits made while the network request was in flight.
   if (getDevice(db, mac)?.settings === d.settings) for (const write of writes) write();
-  setLastMode(db, mac, mode, frame, !!design && design.height > design.width);
+  setLastMode(db, mac, mode, frame, !!design && design.height > design.width, now);
   return true;
 }
 

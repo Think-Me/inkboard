@@ -142,9 +142,9 @@ export function lastFrame(db: Db, mac: string) {
     { frame: Uint8Array; portrait: number } | undefined;
 }
 
-export function setLastMode(db: Db, mac: string, mode: string, frame: Uint8Array, portrait = false): void {
+export function setLastMode(db: Db, mac: string, mode: string, frame: Uint8Array, portrait = false, sentAt = new Date()): void {
   db.prepare("INSERT OR REPLACE INTO tag_frame(mac, frame, portrait) VALUES (?, ?, ?)").run(mac, frame, Number(portrait));
-  db.prepare("UPDATE device SET last_mode = ? WHERE mac = ?").run(mode, mac);
+  db.prepare("UPDATE device SET last_mode = ?, tag_sent_at = ? WHERE mac = ?").run(mode, sentAt.toISOString(), mac);
 }
 
 /**

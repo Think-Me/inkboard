@@ -1,7 +1,8 @@
 // Weather from Open-Meteo (open-meteo.com: free, no API key). Forecasts are cached for
-// 30 minutes in memory and in the settings table, so restarts and short outages still
+// 30 minutes (10 for BLE tags) in memory and in the settings table, so restarts and short outages still
 // have data; on failure the last good data is used and marked with its fetch time.
 import { type Db, getSetting, setSetting } from "../db.js";
+import { currentDevice } from "../scope.js";
 
 export interface Place { name: string; admin1?: string; country?: string; lat: number; lon: number; timezone: string }
 
@@ -99,7 +100,7 @@ const memos = new Map<string, WeatherData>();
 const inflights = new Map<string, Promise<WeatherData | undefined>>();
 
 /**
- * Weather for the configured place, fetching when the cache is older than 30 minutes.
+ * Weather for the configured place, using the shorter cache window for BLE refreshes.
  * Returns stale data if the fetch fails, undefined if no place is set or nothing is cached.
  * The cache's age is on the real clock, not `now`: a test date (or one moved back) would
  * otherwise date a fetch in the future, and that cache would then never look old.
@@ -115,7 +116,8 @@ export async function getWeather(db: Db, _now?: Date, fallback?: Place): Promise
     if (saved && saved.place.lat === place.lat && saved.place.lon === place.lon) { memo = saved; memos.set(key, saved); }
   }
   const age = Date.now() - Date.parse(memo?.fetchedAt ?? "");
-  if (memo && age >= 0 && age < TTL_MS) return memo;
+  const maxAge = currentDevice()?.startsWith("TAG:") ? 10 * 60_000 : TTL_MS;
+  if (memo && age >= 0 && age < maxAge) return memo;
   let p = inflights.get(key);
   if (!p) {
     p = fetchWeather(place, new Date())

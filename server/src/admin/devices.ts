@@ -16,6 +16,7 @@ import { parseTodo } from "../screens/todo.js";
 import { sleepSeconds } from "../schedule.js";
 import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
+import { nextTagSend } from "../gateway/scheduler.js";
 import { requestDisplay } from "../gateway/push.js";
 import { tagBatteryPercent, lastFrame } from "../gateway/db.js";
 import { renderTagFrame } from "../gateway/tagRender.js";
@@ -40,10 +41,19 @@ const modeList = () => Object.entries(SCREENS).filter(([id]) => !DEV_ONLY.has(id
 const hasContent = (mode: string) => !!SCREENS[mode]?.config || mode === "weather" || mode === "datecard" || mode === "dashboard";
 
 /** Expected next wake, from the last request and the device's schedule. */
-function nextWake(d: Device, s: DeviceSettings): Date | undefined {
+function nextWake(d: Device, s: DeviceSettings, now: Date): Date | undefined {
+  if (d.gateway_id) return nextTagSend(d, s.schedule, now);
   if (!d.last_seen) return undefined;
   const t = new Date(d.last_seen);
   return new Date(t.getTime() + sleepSeconds(t, s.schedule) * 1000);
+}
+
+function tagTiming(d: Device, now: Date, next?: Date) {
+  const sent = d.tag_sent_at && new Date(d.tag_sent_at);
+  const last = sent ? (sent.toDateString() === now.toDateString() ? hm(sent) : ago(d.tag_sent_at, now)) : "暂无记录";
+  const plan = !d.settings ? "保存播放设置后启用定时下发" : !next ? "定时已关闭"
+    : next <= now ? "等待下发" : "下次约 " + hm(next);
+  return html`上次下发 ${last} · ${plan}`;
 }
 
 const battery = (v: number | null) => (v === null || v === undefined ? "—" : `${Math.round(batteryLevel(Math.round(v * 1000)))}%`);
@@ -52,12 +62,12 @@ const signal = (rssi: number | null) =>
 
 function status(d: Device, s: DeviceSettings, now: Date) {
   if (d.status === "pending") return html`<span class="pill warn">待批准</span>`;
-  // BLE tag: "online" = the gateway reported it in the last minute (no refresh schedule).
+  // BLE tag: "online" = the gateway reported it in the last minute.
   if (d.gateway_id) {
     const online = d.last_seen !== null && now.getTime() - new Date(d.last_seen).getTime() < 60_000;
     return online ? html`<span class="pill ok">在线</span>` : html`<span class="pill">离线</span>`;
   }
-  const nw = nextWake(d, s);
+  const nw = nextWake(d, s, now);
   if (!nw) return html`<span class="pill">未连接</span>`;
   return now.getTime() - nw.getTime() > 20 * 60_000 ? html`<span class="pill warn">已错过刷新</span>` : html`<span class="pill ok">在线</span>`;
 }
@@ -138,7 +148,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
       const isTag = !!d.gateway_id;
       // a tag's raw id lives after the "tag:{gw}:" prefix of its synthetic MAC
       const tagRaw = isTag ? d.mac.split(":").slice(2).join(":") : "";
-      const nw = nextWake(d, s);
+      const nw = nextWake(d, s, t);
       // a tag echoes the mode last pushed to it (it cannot report what it shows);
       // a screen's is derived from its playlist / pin
       const current = isTag
@@ -149,11 +159,11 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
           <code class="mac" title="MAC 地址">${isTag ? macTail(tagRaw) : d.mac}</code>
           ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : ""}</div>${status(d, s, t)}</div>
         <p class="muted small" style="margin:8px 0 12px">正在播放：${current}</p>
-        ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + (d.last_seen ?? ""))}" alt="当前画面"></a>` : ""}
+        ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + ((d.gateway_id ? d.tag_sent_at : d.last_seen) ?? ""))}" alt="当前画面"></a>` : ""}
         <div class="stats"><div class="stat"><small>电量</small><b>${isTag ? (d.battery_v ? `${tagBatteryPercent(Math.round(d.battery_v * 1000))}%` : "—") : battery(d.battery_v)}</b></div>
           <div class="stat"><small>信号</small><b>${isTag ? (d.rssi ? signal(d.rssi) : "—") : signal(d.rssi)}</b></div>
           <div class="stat"><small>${isTag ? "最近心跳" : "下次刷新"}</small><b>${isTag ? (d.last_seen ? ago(d.last_seen, t) : "—") : (nw ? hm(nw) : "—")}</b></div></div>
-        <div class="spread" style="margin-top:14px"><span class="muted small">${isTag ? "最近上报" : "上次刷新"} ${ago(d.last_seen, t)}</span>
+        <div class="spread" style="margin-top:14px"><span class="muted small">${isTag ? tagTiming(d, t, nw) : html`上次刷新 ${ago(d.last_seen, t)}`}</span>
           <span class="row">${d.status === "pending" ? html`<form method="post" action="/admin/devices/${d.mac}/approve"><button class="primary">批准接入</button></form>` : ""}
           <a class="btn" href="/devices/${d.mac}">播放</a><a class="btn primary" href="/devices/${d.mac}?tab=content">内容</a></span></div></section>`;
     });
@@ -182,7 +192,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     const t = now();
     const s = getSettings(db, d);
     const panel = panelOf(d);
-    const nw = nextWake(d, s);
+    const nw = nextWake(d, s, t);
     const tab = ["play", "content", "device"].includes(c.req.query("tab") ?? "") ? c.req.query("tab")! : "play";
     const name = deviceName(db, d, s);
     const base = `/devices/${d.mac}`;
@@ -193,7 +203,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     return c.html(page(c, {
       title: name, nav: "home",
       body: html`<p class="small" style="margin:0 0 6px"><a href="/" class="muted" style="text-decoration:none">← 概览</a></p>
-      <div class="head"><div><h1>${name}</h1><p class="sub"><code class="mac">${d.mac}</code> · ${d.width ? screenLabel(d) : "未知屏幕"} · 上次刷新 ${ago(d.last_seen, t)}${nw ? html`，下次约 ${hm(nw)}` : ""}</p></div>${status(d, s, t)}</div>
+      <div class="head"><div><h1>${name}</h1><p class="sub"><code class="mac">${d.mac}</code> · ${d.width ? screenLabel(d) : "未知屏幕"} · ${d.gateway_id ? html`${tagTiming(d, t, nw)} · 最近心跳 ${ago(d.last_seen, t)}` : html`上次刷新 ${ago(d.last_seen, t)}${nw ? html`，下次约 ${hm(nw)}` : ""}`}</p></div>${status(d, s, t)}</div>
       ${tabs}${body.html}`,
       script: body.script,
     }));
@@ -213,6 +223,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     const cur = getSettings(db, d);
     saveSettings(db, d.mac, sanitizeSettings({
       playlist, order, rotate, pin: cur.pin,
+      tagPacking: d.gateway_id && d.width === 250 ? one("tagPacking") as DeviceSettings["tagPacking"] : undefined,
       schedule: { dayStartHour: Number(one("dayStartHour")), dayEndHour: Number(one("dayEndHour")), dayMinutes: Number(one("dayMinutes")), nightMinutes: Number(one("nightMinutes")) },
     }, cur));
     const also = arr("also").map((m) => getOwnDevice(db, m)).filter((x): x is Device => !!x && x.mac !== d.mac);
@@ -295,8 +306,8 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
   const several = listDevices(db).length > 1;
   return {
     html: html`<div class="cols">
-      <section class="card"><h2>现在显示</h2>
-        ${hasPanel ? html`<div class="screen${tall(s)}"><img class="preview" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + (d.last_seen ?? ""))}" alt="当前画面"></div>` : html`<p class="muted">设备还没报告屏幕型号。</p>`}
+      <section class="card"><h2>${d.gateway_id ? "最近下发画面" : "现在显示"}</h2>
+        ${hasPanel ? html`<div class="screen${tall(s)}"><img class="preview" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + ((d.gateway_id ? d.tag_sent_at : d.last_seen) ?? ""))}" alt="当前画面"></div>` : html`<p class="muted">设备还没报告屏幕型号。</p>`}
         ${s.pin ? html`<div class="flash spread" style="margin:14px 0 0"><span>临时显示：<b>${pinText}</b></span>
           <form method="post" action="/admin/devices/${d.mac}/unpin"><button>恢复播放列表</button></form></div>` : ""}
         <form method="post" action="/admin/devices/${d.mac}/pin" class="row" style="margin-top:14px">
@@ -321,8 +332,9 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
             <select name="dayEndHour">${hours(s.schedule.dayEndHour, 1, 24)}</select> 每
             <select name="dayMinutes">${opts(String(s.schedule.dayMinutes), [["0", "不刷新"], ["10", "10"], ["15", "15"], ["20", "20"], ["30", "30"], ["60", "60"], ["120", "120"]])}</select> 分钟</div>
           <div class="row" style="margin-top:10px"><span>夜间每</span>
-            <select name="nightMinutes">${opts(String(s.schedule.nightMinutes), [["0", "不刷新"], ["30", "30 分钟"], ["60", "1 小时"], ["120", "2 小时"], ["180", "3 小时"], ["360", "6 小时"]])}</select></div>
-          <p class="muted small" style="margin-bottom:0">刷新越少越省电。日历、日期牌一天只变一次，夜间间隔可以调长。</p>
+            <select name="nightMinutes">${opts(String(s.schedule.nightMinutes), [["0", "不刷新"], ["10", "10 分钟"], ["30", "30 分钟"], ["60", "1 小时"], ["120", "2 小时"], ["180", "3 小时"], ["360", "6 小时"]])}</select></div>
+          ${d.gateway_id && d.width === 250 ? html`<div class="row" style="margin-top:10px"><label>2.13 寸像素排列 <select name="tagPacking">${opts(s.tagPacking ?? "auto", [["auto", "自动识别"], ["legacy", "旧网关兼容（修复隔行错位）"], ["standard", "标准排列"]])}</select></label></div>` : ""}
+          <p class="muted small" style="margin-bottom:0">${d.gateway_id ? "按播放列表通过 MQTT 定时下发。要刷新自定义模板，请在播放列表选择「自由排版」。上次下发仅表示消息已发送，网关心跳不代表屏幕刷新。" : "刷新越少越省电。日历、日期牌一天只变一次，夜间间隔可以调长。"}</p>
         </section>
         <div><button class="primary">保存播放设置</button></div>
       </form>

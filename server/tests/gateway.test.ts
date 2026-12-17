@@ -5,14 +5,16 @@ import { createApp } from "../src/app.js";
 import { getDevice, openDb, rawSetting, registerDevice, setDeviceOwner } from "../src/db.js";
 import { createUser } from "../src/data/users.js";
 import { getSettings, saveSettings } from "../src/data/devices.js";
-import { runAs } from "../src/scope.js";
+import { runAs, currentUser, currentDevice } from "../src/scope.js";
 import { gatewayApiRoutes } from "../src/gateway/api.js";
 import { initGatewayDb, lastFrame, tagWithSize, upsertGateway, upsertTagDevice } from "../src/gateway/db.js";
 import { PRESET_TEMPLATES } from "../src/gateway/presets.js";
-import { resolveCanvas } from "../src/gateway/templateData.js";
+import { resolveCanvas, galleryWeather } from "../src/gateway/templateData.js";
 import { renderCanvas, renderCanvasObj, renderCanvasPng } from "../src/gateway/canvas.js";
 import { dither2bpp } from "../src/gateway/image.js";
 import { buildImageCommands } from "../src/gateway/mqtt.js";
+import { tagScheduler, nextTagSend } from "../src/gateway/scheduler.js";
+import { legacy213, sendTagImage } from "../src/gateway/wire.js";
 import { pushTagFrame } from "../src/gateway/push.js";
 import { decodePng } from "../src/render/png.js";
 import { unpack2bpp } from "../src/render/pack.js";
@@ -179,4 +181,112 @@ test("photo slots preserve the other half of a diagonal and clip circular and ro
     assert.equal(cv.get(slot.x,slot.y),1);
     assert.equal(cv.get(slot.x + Math.floor(slot.w! / 2),slot.y + Math.floor(slot.h! / 2)),0);
   }
+});
+
+test("10 minute BLE schedule: both tags refresh, heartbeats and restarts do not advance delivery", async () => {
+  const { db, a, b, admin, post } = setup();
+  const start = new Date(2026, 11, 17, 12, 3, 0);
+  const at = (seconds: number) => new Date(start.getTime()+seconds*1000);
+  const frames = new Map<string,Uint8Array[]>();
+  const send = async (gw: string, dev: string, data: Uint8Array) => {
+    assert.equal(gw, "g1");
+    assert.equal(currentUser(),admin.id);
+    assert.equal(currentDevice(),dev==="ab:12"?a:b);
+    frames.set(dev,[...frames.get(dev)??[],data]);
+    return true;
+  };
+  for (const [mac,dev,size] of [[a,"ab:12","2.13"],[b,"bc:34","4.2"]]) {
+    assert.equal((await post(dev,preset("clock-native-"+size))).status,200);
+    const s = getSettings(db,getDevice(db,mac)!);
+    saveSettings(db,mac,{...s,playlist:[{mode:"freeform"}],schedule:{...s.schedule,dayMinutes:10}});
+    db.prepare("UPDATE device SET tag_sent_at=? WHERE mac=?").run(start.toISOString(),mac);
+  }
+  const tick=tagScheduler(db,send);
+  const heartbeat = (sec:number) => {
+    db.prepare("UPDATE gateway SET last_seen=?").run(at(sec).getTime()/1000);
+    for(const mac of [a,b]) db.prepare("UPDATE device SET last_seen=? WHERE mac=?").run(at(sec).toISOString(),mac);
+  };
+  heartbeat(599);
+  await tick(at(599));
+  assert.equal(frames.size,0);
+  await Promise.all([tick(at(600)),tick(at(600))]);
+  assert.equal(frames.size,2);
+  heartbeat(630);
+  await tagScheduler(db,send)(at(630));
+  assert.deepEqual([frames.get("ab:12")![0].length,frames.get("bc:34")![0].length],[7625,30000]);
+  await tick(at(1200)); // stale gateway
+  heartbeat(1200);
+  await tagScheduler(db,async()=>false)(at(1200));
+  for (const mac of [a,b]) assert.equal(getDevice(db,mac)!.tag_sent_at,at(600).toISOString());
+  await tick(at(1201));
+  for (const [dev,packets] of frames) {
+    assert.equal(packets.length,2);
+    assert.notDeepEqual(packets[0],packets[1]);
+    assert.deepEqual(packets[1],renderCanvas(resolveCanvas(preset("clock-native-"+(dev==="ab:12"?"2.13":"4.2")),at(1201))));
+  }
+  db.close();
+});
+
+test("disabled tag windows, 24-hour periods, and unconfigured tags do not get surprise pushes", () => {
+  const base = {dayStartHour:7,dayEndHour:22,dayMinutes:10,nightMinutes:0};
+  const stamp = (h:number,m:number) => new Date(2026,11,17,h,m);
+  const d = {tag_sent_at:stamp(21,55).toISOString(),settings:"{}"};
+  const morning = stamp(31,0);
+  assert.deepEqual(nextTagSend(d,base,stamp(21,59)),morning);
+  assert.deepEqual(nextTagSend(d,base,stamp(23,1)),morning);
+  assert.deepEqual(nextTagSend(d,base,morning),morning);
+  assert.equal(nextTagSend(d,{...base,dayMinutes:0},stamp(15,0)),undefined);
+  assert.equal(nextTagSend({...d,settings:null},base,stamp(15,0)),undefined);
+  assert.deepEqual(nextTagSend(d,{...base,nightMinutes:120},stamp(22,1)),stamp(23,55));
+  assert.deepEqual(nextTagSend({...d,tag_sent_at:stamp(23,57).toISOString()},
+    {...base,dayStartHour:0,dayEndHour:24},stamp(24,1)),stamp(24,7));
+});
+
+test("BLE overview and device page separate heartbeat, last publish and next send",async()=>{
+  const {db,a}=setup();
+  const app=createApp(db,{testUser:true,now:()=>fixed});
+  const s=getSettings(db,getDevice(db,a)!);
+  saveSettings(db,a,{...s,schedule:{...s.schedule,dayMinutes:10}});
+  const earlier=new Date(fixed.getTime()-5*60_000);
+  db.prepare("UPDATE device SET last_seen=?,tag_sent_at=? WHERE mac=?").run(fixed.toISOString(),earlier.toISOString(),a);
+  for (const path of ["/","/devices/"+a]) {
+    const html=await (await app.request(path)).text();
+    assert.match(html,/上次下发 15:37/);
+    assert.match(html,/最近心跳/);
+    assert.match(html,/下次约 15:47/);
+    assert.doesNotMatch(html,/上次刷新 刚刚/);
+  }
+  const res=await app.request("/admin/devices/"+a,{method:"POST",body:new URLSearchParams({
+    mode:"freeform",dayStartHour:"7",dayEndHour:"22",dayMinutes:"10",nightMinutes:"0",tagPacking:"legacy"
+  })});
+  assert.equal(res.status,302);
+  assert.equal(getSettings(db,getDevice(db,a)!).tagPacking,"legacy");
+  db.close();
+});
+
+test("ZKC21B legacy decoder renders every pixel of weather and timetable; standard tags are unchanged",async()=>{
+  const {db,a}=setup();
+  const tag={name:"ZKC21B",mac:"ab:12",w:250,h:122};
+  for(const name of ["weather-paper-2.13","schedule-week-2.13"]) {
+    const c=resolveCanvas(preset(name),fixed,galleryWeather);
+    const expected=renderCanvasObj(c),frame=renderCanvas(c);
+    const corrected=legacy213(frame);
+    let broken=0;
+    for(let y=0;y<122;y++) for(let x=0;x<250;x++){
+      const i=y*250+x;
+      const oldRead=(bytes:Uint8Array)=>(bytes[i>>>2]>>>(6-2*(x&3)))&3;
+      if(oldRead(frame)!==expected.px[i]) broken++;
+      assert.equal(oldRead(corrected),expected.px[i]);
+    }
+    assert.ok(broken>100);
+    for(const [manual,mode,compat] of [[true,"auto",true],[false,"auto",false],[true,"standard",false],[false,"legacy",true]] as const){
+      upsertGateway(db,"g1","",[{...tag,manualSize:manual}]);
+      saveSettings(db,a,{...getSettings(db,getDevice(db,a)!),tagPacking:mode});
+      await sendTagImage(db,async(_g,_m,wire)=>{assert.deepEqual(wire,compat?corrected:frame);return true;},"g1",tag.mac,frame,"canvas");
+    }
+    assert.deepEqual(frame,renderCanvas(c));
+  }
+  const large=renderCanvas(preset("schedule-week-4.2"));
+  assert.equal(legacy213(large),large);
+  db.close();
 });

@@ -21,6 +21,7 @@ import { gatewayRoutes } from "./admin/gatewayPage.js";
 import { freeformRoutes } from "./admin/freeformPage.js";
 import { gatewayApiRoutes } from "./gateway/api.js";
 import { initGatewayDb } from "./gateway/db.js";
+import { startTagScheduler } from "./gateway/scheduler.js";
 import { startGatewayMqtt } from "./gateway/mqtt.js";
 import { authMiddleware, authRoutes } from "./admin/auth.js";
 import { type User, listUsers, createUser } from "./data/users.js";
@@ -53,6 +54,7 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
   // ink-gateway (Ai-M61 + BLE tags): signed-in designer API + MQTT link
   initGatewayDb(db);
   startGatewayMqtt(db);
+  startTagScheduler(db);
 
   app.get("/healthz", (c) => c.json({ ok: true }));
 

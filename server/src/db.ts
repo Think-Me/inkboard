@@ -14,6 +14,7 @@ export interface Device {
   status: "active" | "pending";
   created_at: string;
   last_seen: string | null;
+  tag_sent_at: string | null;
   battery_v: number | null;
   rssi: number | null;
   pair_code: string | null;
@@ -108,6 +109,7 @@ export function openDb(path: string): Db {
   if (!cols.includes("enabled")) db.exec("ALTER TABLE photo ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
   // per-device settings / rotation state (added with playlists)
   const dcols = (db.prepare("PRAGMA table_info(device)").all() as { name: string }[]).map((c) => c.name);
+  if (!dcols.includes("tag_sent_at")) db.exec("ALTER TABLE device ADD COLUMN tag_sent_at TEXT");
   if (!dcols.includes("refresh_request")) db.exec("ALTER TABLE device ADD COLUMN refresh_request INTEGER NOT NULL DEFAULT 0");
   if (!dcols.includes("settings")) db.exec("ALTER TABLE device ADD COLUMN settings TEXT");
   if (!dcols.includes("state")) db.exec("ALTER TABLE device ADD COLUMN state TEXT");

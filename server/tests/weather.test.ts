@@ -5,9 +5,9 @@ import { drawWeatherIcon } from "../src/render/weatherIcons.js";
 import { renderWeather } from "../src/screens/weather.js";
 import { Canvas } from "../src/render/canvas.js";
 import { PANELS, Ink } from "../src/panels.js";
-import { openDb } from "../src/db.js";
+import { openDb, setSetting } from "../src/db.js";
 import { createApp } from "../src/app.js";
-import { getPlace } from "../src/data/weather.js";
+import { getPlace, getWeather, setPlace } from "../src/data/weather.js";
 import { runAs } from "../src/scope.js";
 // per-screen content, read as the test user's (id 1) screen
 const SCREEN = "12:34:56:AB:CD:01";
@@ -131,4 +131,21 @@ test("rain-chance bar colour: more red with higher chance, never black", async (
       prevRed = red; prevInk = ink;
     }
   }
+});
+
+test("BLE weather refreshes after ten minutes without shortening Wi-Fi cache lifetime", async t => {
+  const db = openDb(":memory:");
+  const place = { ...PLACE, lat: 31.222345 };
+  const cached = parseForecast(place, forecast(() => 12), new Date(Date.now() - 11 * 60_000));
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json(forecast(() => 23)));
+  for (const mac of [SCREEN, "TAG:TEST:AA:11"]) {
+    await runAs(1, async () => {
+      setPlace(db, place);
+      setSetting(db, "weather_cache", JSON.stringify(cached));
+      const result = await getWeather(db);
+      assert.equal(result?.current.temp, mac === SCREEN ? 12 : 23);
+    }, mac);
+  }
+  assert.equal(request.mock.callCount(), 1);
+  db.close();
 });
