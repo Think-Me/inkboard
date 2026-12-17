@@ -17,7 +17,7 @@ import { sleepSeconds } from "../schedule.js";
 import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
 import { nextTagSend } from "../gateway/scheduler.js";
-import { requestDisplay } from "../gateway/push.js";
+import { pushCalibration213, requestDisplay } from "../gateway/push.js";
 import { tagBatteryPercent, lastFrame } from "../gateway/db.js";
 import { renderTagFrame } from "../gateway/tagRender.js";
 import { toNative } from "../render/orient.js";
@@ -256,6 +256,15 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
       others.length ? `已与 ${others.length} 块屏同步（它们改为显示本屏的内容）` : "已取消同步，只显示本屏的内容"));
   });
 
+  app.post("/admin/devices/:mac/calibrate", async c => {
+    const d = own(c);
+    if (!d || !d.gateway_id || d.width !== 250 || d.height !== 122) return c.notFound();
+    const sent = await pushCalibration213(db, d);
+    return c.redirect(withFlash(`/devices/${d.mac}`, sent
+      ? "校准图已通过 MQTT 发送。请看实体屏，选择竖线连续、文字清晰的一侧并保存播放设置。"
+      : "校准图未发送，请检查网关和 MQTT 连接"));
+  });
+
   app.post("/admin/devices/:mac/pin", async (c) => {
     const d = own(c);
     if (!d) return c.notFound();
@@ -316,6 +325,10 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
           <button name="act" value="pin">临时显示</button>
           <button name="act" value="now" class="primary">立即显示</button></form>
         <p class="muted small" style="margin-bottom:0">${d.gateway_id ? "立即显示通过 MQTT 发送。临时显示会等到下次推送。" : "实时模式下约每 5 秒检查刷新请求。休眠中的设备需等到定时唤醒或手动唤醒。"}</p>
+        ${d.gateway_id && d.width === 250 && d.height === 122 ? html`<form method="post" action="/admin/devices/${d.mac}/calibrate" style="margin-top:14px">
+          <button>发送文字校准图</button>
+          <p class="muted small">临时替换屏幕画面，保留原布局。看实体屏上的文字和竖线，左侧清晰选 A，右侧清晰选 B。保存播放设置后重新下发。</p>
+        </form>` : ""}
       </section>
       <form method="post" action="/admin/devices/${d.mac}" class="stack">
         <section class="card"><h2>播放列表</h2>
@@ -333,7 +346,7 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
             <select name="dayMinutes">${opts(String(s.schedule.dayMinutes), [["0", "不刷新"], ["10", "10"], ["15", "15"], ["20", "20"], ["30", "30"], ["60", "60"], ["120", "120"]])}</select> 分钟</div>
           <div class="row" style="margin-top:10px"><span>夜间每</span>
             <select name="nightMinutes">${opts(String(s.schedule.nightMinutes), [["0", "不刷新"], ["10", "10 分钟"], ["30", "30 分钟"], ["60", "1 小时"], ["120", "2 小时"], ["180", "3 小时"], ["360", "6 小时"]])}</select></div>
-          ${d.gateway_id && d.width === 250 ? html`<div class="row" style="margin-top:10px"><label>2.13 寸像素排列 <select name="tagPacking">${opts(s.tagPacking ?? "auto", [["auto", "自动识别"], ["legacy", "旧网关兼容（修复隔行错位）"], ["standard", "标准排列"]])}</select></label></div>` : ""}
+          ${d.gateway_id && d.width === 250 ? html`<div class="row" style="margin-top:10px"><label>2.13 寸像素排列 <select name="tagPacking">${opts(s.tagPacking ?? "auto", [["auto", "自动识别"], ["standard", "A · 标准排列"], ["legacy", "B · 旧网关兼容（修复隔行错位）"]])}</select></label></div>` : ""}
           <p class="muted small" style="margin-bottom:0">${d.gateway_id ? "按播放列表通过 MQTT 定时下发。要刷新自定义模板，请在播放列表选择「自由排版」。上次下发仅表示消息已发送，网关心跳不代表屏幕刷新。" : "刷新越少越省电。日历、日期牌一天只变一次，夜间间隔可以调长。"}</p>
         </section>
         <div><button class="primary">保存播放设置</button></div>

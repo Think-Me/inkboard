@@ -1,39 +1,26 @@
-// The gateway canvas's two pixel fonts (the 2.13" tag shows these cleanly), mapped onto
-// inkboard's BDF font pipeline. The Go server rendered TTFs at any size and snapped to
-// native-size multiples; inkboard's BDF fonts are bitmaps, so the same snap is done with
-// `scaleFont` (native 12px for both).
-import { fileURLToPath } from "node:url";
-import { loadBdf, scaleFont, type BitmapFont } from "../render/bdf.js";
+// Use each bitmap at its designed size or an integer multiple. In particular,
+// a 10px Fusion glyph has different strokes from the 12px design.
+import { scaleFont, type BitmapFont } from "../render/bdf.js";
+import { fonts } from "../render/fonts.js";
 
-const dir = fileURLToPath(new URL("../../assets/fonts/", import.meta.url));
-
-/** Native pixel size of each font. */
-const NATIVE_PX: Record<string, number> = { fusion: 12, wenquanyi: 12 };
-
-const base: Record<string, BitmapFont> = {
-  fusion: loadBdf(dir + "fusion-pixel-12px-proportional-zh_hans.subset.bdf"),
-  wenquanyi: loadBdf(dir + "wqy-bitmapsong-12px.subset.bdf"),
-};
-
-/** The font IDs the canvas editor may use (returned by /api/fonts). */
 export const GATEWAY_FONT_IDS = ["wenquanyi", "fusion"] as const;
 
-/** Snaps a requested pixel size to the font's native size multiples (BDF = integer only). */
-export function snapFontPx(id: string, sizePx: number): number {
-  const n = NATIVE_PX[id];
-  if (!n) return sizePx;
-  let m = Math.round(sizePx / n);
-  if (m < 1) m = 1;
-  return m * n;
+function nativeFace(id: string, px: number): BitmapFont {
+  if (id === "wenquanyi") return fonts().wqy12;
+  // Keep the existing 12px rendering for shared multiples (60px etc.)
+  // and for old layouts that request a non-native size.
+  return px <= 10 || (px % 10 === 0 && px % 12 !== 0) ? fonts().px10 : fonts().px12;
 }
 
-/** The bitmap font for `id` at `sizePx`, snapped to native multiples (scaled on demand). */
+export function snapFontPx(id: string, sizePx: number): number {
+  const n = nativeFace(id, sizePx).pixelSize;
+  return Math.max(1, Math.round(sizePx / n)) * n;
+}
+
 export function faceForFont(id: string, sizePx: number): BitmapFont {
-  let px = sizePx;
-  if (px < 4) px = 12;
-  if (px > 300) px = 300;
-  px = snapFontPx(id, px);
-  const font = base[id] ?? base["fusion"]!;
-  const k = Math.max(1, Math.round(px / (NATIVE_PX[id] ?? 12)));
+  const px = sizePx >= 4 ? Math.min(300, sizePx) : 12;
+  const snapped = snapFontPx(id, px);
+  const font = nativeFace(id, snapped);
+  const k = snapped / font.pixelSize;
   return k === 1 ? font : scaleFont(font, k);
 }

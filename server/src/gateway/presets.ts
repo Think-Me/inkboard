@@ -44,7 +44,8 @@ function layout(kind: Kind, w: number, h: number): CanvasItem[] {
       ["3", "英语", "体育", "美术", "英语", "科学"], ["4", "科学", "音乐", "语文", "体育", "数学"],
       ["5", "体育", "英语", "科学", "音乐", "班会"], ["6", "阅读", "自习", "体育", "阅读", "美术"],
     ];
-    items.push({ type: "table", x: m, y, w: inner, h: bottom - y, cells: rows, header: true });
+    items.push({ type: "table", x: m, y, w: inner, h: bottom - y, cells: rows, header: true,
+      ...(small ? { font: "fusion", size: 10 } : {}) });
   } else if (kind.startsWith("todo-")) {
     const focus = kind === "todo-focus", compact = small && !focus;
     if (!compact) heading(focus ? "今日专注" : "今日待办");

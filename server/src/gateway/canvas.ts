@@ -67,7 +67,7 @@ function drawItem(cv: Canvas, item: CanvasItem): void {
 function expandRich(item: CanvasItem): RichCell[] {
   const color = inkOf(item.color);
   const size = Math.min(300, item.size ?? 0);
-  const font = item.font ?? "fusion";
+  const font = item.font || "fusion";
   if (!item.runs || item.runs.length === 0) {
     return [...(item.text ?? "")].map((ch) => ({ ch, font, size, color }));
   }
@@ -109,7 +109,12 @@ function drawText(cv: Canvas, item: CanvasItem): void {
     // Fit live fields at whole bitmap multiples, then truncate within their own box.
     if (item.w && item.w > 0 && w > item.w) {
       while (w > item.w && cs.some(c => c.size > 12)) {
-        for (const cell of cs) cell.size = Math.max(12, cell.size - 12);
+        for (const cell of cs) if (cell.size > 12) cell.size = Math.max(12, cell.size - 12);
+        w = richLineWidth(cs, size);
+      }
+      // Small live weather fields can fit another character at native 10px.
+      if (w > item.w && Math.max(cv.width, cv.height) === 250) {
+        for (const cell of cs) if (cell.font === "fusion") cell.size = 10;
         w = richLineWidth(cs, size);
       }
       while (cs.length && w > item.w) {
@@ -152,7 +157,11 @@ function drawTable(cv: Canvas, item: CanvasItem): void {
   if (!cols) return;
   const w = item.w && item.w > 0 ? item.w : 120;
   const h = item.h && item.h > 0 ? item.h : rows.length * 18;
-  const font = faceForFont(item.font ?? "fusion", 12);
+  // Older saved timetables had no size. Keep their cells and use the
+  // original small-screen face without changing calendar or 4.2" layouts.
+  const compact = !item.calendar && Math.max(cv.width, cv.height) === 250;
+  const font = faceForFont(item.font || "fusion", compact && item.size !== 12 ? 10 : 12);
+  const box = compact ? lineHeight(font) : 12;
   for (let r = 0; r < rows.length; r++) {
     const y = item.y + Math.floor(r * h / rows.length);
     const y1 = item.y + Math.floor((r + 1) * h / rows.length);
@@ -166,9 +175,6 @@ function drawTable(cv: Canvas, item: CanvasItem): void {
         cv.rect(x, y, x + 1, y1, inkOf(item.color));
       }
       while (t && measure(font, t) > x1 - x - 2) t = t.slice(0,-1);
-      // Fusion's nominal 12px glyphs sit inside a 16px line box. The old
-      // 12px offset put their bottom strokes on the next grid line.
-      const box = !item.calendar && cv.width === 250 ? lineHeight(font) : 12;
       cv.text(font, t, x + Math.floor((x1 - x - measure(font,t)) / 2), y + Math.floor((y1 - y - box) / 2),
         highlight ? Ink.White : item.calendar && (c === 0 || c === 6) ? Ink.Red : inkOf(item.color));
     }

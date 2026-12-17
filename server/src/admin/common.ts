@@ -9,7 +9,7 @@ import { diagonalOf } from "../panels.js";
 
 /** Developer screens, hidden unless asked for. */
 export const DEV_ONLY = new Set(["test", "fontcompare", "bigfont"]);
-export const modeName = (id: string) => SCREENS[id]?.name ?? id;
+export const modeName = (id: string) => id === "calibration" ? "文字校准图" : SCREENS[id]?.name ?? id;
 
 export const opts = (sel: string, list: [string, string][]) =>
   list.map(([v, l]) => html`<option value="${v}" ${v === sel ? raw("selected") : ""}>${l}</option>`);

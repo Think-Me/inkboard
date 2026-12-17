@@ -5,6 +5,7 @@ import type { Db, Device } from "../db.js";
 import { getDevice } from "../db.js";
 import { panelOf } from "../deviceFrame.js";
 import { pickMode, getSettings } from "../data/devices.js";
+import { calibration213 } from "./calibration.js";
 import { sendTagImage } from "./wire.js";
 import { publishImage } from "./mqtt.js";
 import { setLastMode, getGateway } from "./db.js";
@@ -39,6 +40,18 @@ export async function pushTagFrame(db: Db, mac: string, send = publishImage, now
   // Don't overwrite edits made while the network request was in flight.
   if (getDevice(db, mac)?.settings === d.settings) for (const write of writes) write();
   setLastMode(db, mac, mode, frame, !!design && design.height > design.width, now);
+  return true;
+}
+
+/** One diagnostic frame, without editing the saved canvas or advancing the playlist. */
+export async function pushCalibration213(db: Db, d: Device, send = publishImage): Promise<boolean> {
+  if (!d.gateway_id || d.width !== 250 || d.height !== 122) return false;
+  const gw = getGateway(db, d.gateway_id);
+  const tag = gw?.devices.find(t => t.mac.toUpperCase() === tagRawMac(d.mac));
+  if (!gw?.online || tag?.w !== 250 || tag.h !== 122) return false;
+  const { preview, wire } = calibration213();
+  if (!await send(d.gateway_id, tag.mac, wire, "canvas")) return false;
+  setLastMode(db, d.mac, "calibration", preview);
   return true;
 }
 

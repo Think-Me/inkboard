@@ -15,7 +15,9 @@ import { dither2bpp } from "../src/gateway/image.js";
 import { buildImageCommands } from "../src/gateway/mqtt.js";
 import { tagScheduler, nextTagSend } from "../src/gateway/scheduler.js";
 import { legacy213, sendTagImage } from "../src/gateway/wire.js";
-import { pushTagFrame } from "../src/gateway/push.js";
+import { faceForFont } from "../src/gateway/fonts.js";
+import { calibration213 } from "../src/gateway/calibration.js";
+import { pushCalibration213, pushTagFrame } from "../src/gateway/push.js";
 import { decodePng } from "../src/render/png.js";
 import { unpack2bpp } from "../src/render/pack.js";
 import { PANELS } from "../src/panels.js";
@@ -288,5 +290,60 @@ test("ZKC21B legacy decoder renders every pixel of weather and timetable; standa
   }
   const large=renderCanvas(preset("schedule-week-4.2"));
   assert.equal(legacy213(large),large);
+  db.close();
+});
+
+test("ZKC21B timetable uses native 10px even for saved tables without a size", () => {
+  assert.equal(faceForFont("fusion",10).pixelSize,10);
+  assert.equal(faceForFont("fusion",12).pixelSize,12);
+  assert.equal(faceForFont("wenquanyi",10).pixelSize,12);
+  const c = preset("schedule-week-2.13");
+  const table = c.items[0];
+  assert.equal(table.size,10);
+  const rendered = (size?: number) => renderCanvas({...c,items:[{...table,size}]});
+  assert.deepEqual(rendered(),renderCanvas(c));
+  assert.notDeepEqual(rendered(12),rendered(10));
+  const large = preset("schedule-week-4.2");
+  assert.deepEqual(renderCanvas(large),renderCanvas({...large,items:large.items.map(it =>
+    it.type === "table" ? {...it,size:10} : it)}));
+});
+
+test("small weather fields fit at native 10px before discarding text", () => {
+  const c = preset("weather-paper-2.13");
+  const field = c.items.find(it => it.text === "{{wind}}")!;
+  const draw = (size: number, w: number) => renderCanvas({...c,items:[{
+    ...field,x:0,text:"东北风转西北风",size,w,
+  }]});
+  assert.deepEqual(draw(12,80),draw(10,120));
+  assert.notDeepEqual(draw(12,120),draw(10,120));
+});
+
+test("calibration sends the two wire formats side by side without changing the playlist", async () => {
+  const { db, a, b } = setup();
+  const { preview, wire } = calibration213();
+  const reference = unpack2bpp(preview,PANELS.tag213);
+  const errors = [0,0];
+  for (let y=0;y<122;y++) for (let x=0;x<250;x++) {
+    const i = y*250+x;
+    const standard = (wire[i>>>2] >>> (6-2*(i&3))) & 3;
+    const legacy = (wire[i>>>2] >>> (6-2*(x&3))) & 3;
+    assert.equal(x<125 ? standard : legacy,reference.px[i]);
+    if ((x<125 ? legacy : standard) !== reference.px[i]) errors[Number(x>=125)]++;
+  }
+  assert.ok(errors.every(n => n>100));
+  assert.equal(await pushCalibration213(db,getDevice(db,b)!,async()=>assert.fail()),false);
+  const s = getSettings(db,getDevice(db,a)!);
+  saveSettings(db,a,{...s,tagPacking:"legacy",pin:{ mode:"todo",once:true }});
+  const d = getDevice(db,a)!;
+  assert.equal(await pushCalibration213(db,d,async()=>false),false);
+  assert.equal(lastFrame(db,a),undefined);
+  assert.ok(await pushCalibration213(db,d,async(g,mac,bytes)=>{
+    assert.equal(g,"g1");
+    assert.equal(mac,"ab:12");
+    assert.deepEqual(bytes,wire);
+    return true;
+  }));
+  assert.deepEqual(lastFrame(db,a)?.frame,preview);
+  assert.equal(getDevice(db,a)?.settings,d.settings);
   db.close();
 });

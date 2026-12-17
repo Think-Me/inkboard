@@ -286,12 +286,12 @@ function fontOptions(sel){
     v.forEach(f=>h+=`<option value="${f.id}" ${sel===f.id?'selected':''}>${f.name}</option>`);h+='</optgroup>'}
   return h;
 }
-function fontNative(id){return id==='wenquanyi'?16:12}
-const NATIVE_SIZES=[8,10,12,16,20,24,32,40,48];
+
 function sizeOptions(fontId,cur){
   cur=Math.round(cur||12);
-  const list=[...new Set([...NATIVE_SIZES,cur])].sort((a,b)=>a-b);
-  return list.map(sz=>`<option value="${sz}" ${cur===sz?'selected':''}>${sz}${NATIVE_SIZES.includes(sz)?' · 原生':''}</option>`).join('');
+  const native=fontId==='wenquanyi'?[12]:[10,12];
+  const list=[...new Set([...native,...(native.includes(10)?[20,30,40]:[]),24,36,48,cur])].sort((a,b)=>a-b);
+  return list.map(sz=>`<option value="${sz}" ${cur===sz?'selected':''}>${sz}${native.includes(sz)?' · 原生':''}</option>`).join('');
 }
 
 /* ============ 列表页 ============ */
@@ -657,6 +657,7 @@ function renderProps(){
       <button class="btn" onclick="clearRichRuns()">清除局部样式</button></div>`);
   }
   if(it.type==='table'&&!it.calendar)el.innerHTML+=section('表格',`<div class="hint">${it.cells?.length||0} 行 ${it.cells?.[0]?.length||0} 列 · 双击画布单元格编辑</div>
+    ${Math.max(ED.canvas.width,ED.canvas.height)===250 && (!it.font||it.font==='fusion') ? `<div class="field"><label>缝合像素 · 简体中文</label><select title="表格字号" onchange="setProp('size',+this.value)"><option value="10" ${it.size!==12?'selected':''}>10px · 原生</option><option value="12" ${it.size===12?'selected':''}>12px · 原生</option></select></div>` : ''}
     <div class="btn-grid" style="margin-top:8px"><button class="btn" onclick="tableOp('row')">末尾增加行</button>
     <button class="btn" onclick="tableOp('col')">＋列</button><button class="btn" onclick="tableOp('delrow')">删除末行</button>
     <button class="btn" onclick="tableOp('delcol')">删除末列</button></div>`);
