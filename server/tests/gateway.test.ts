@@ -224,7 +224,10 @@ test("10 minute BLE schedule: both tags refresh, heartbeats and restarts do not 
   for (const [dev,packets] of frames) {
     assert.equal(packets.length,2);
     assert.notDeepEqual(packets[0],packets[1]);
-    assert.deepEqual(packets[1],renderCanvas(resolveCanvas(preset("clock-native-"+(dev==="ab:12"?"2.13":"4.2")),at(1201))));
+    const small = dev === "ab:12";
+    const preview = renderCanvas(resolveCanvas(preset("clock-native-" + (small ? "2.13" : "4.2")), at(1201)));
+    assert.deepEqual(lastFrame(db, small ? a : b)?.frame, preview);
+    assert.deepEqual(packets[1], small ? legacy213(preview) : preview);
   }
   db.close();
 });
@@ -266,6 +269,20 @@ test("BLE overview and device page separate heartbeat, last publish and next sen
   db.close();
 });
 
+test("ZKC21B defaults to B for new and previously automatic tags, retaining an explicit A", async () => {
+  const { db, a, b } = setup();
+  const app = createApp(db, { testUser: true, now: () => fixed });
+  const page = async (mac: string) => (await app.request("/devices/" + mac)).text();
+  assert.match(await page(a), /<option value="legacy" selected>B · 旧网关兼容/);
+  assert.doesNotMatch(await page(b), /name="tagPacking"/);
+  const s = getSettings(db, getDevice(db, a)!);
+  saveSettings(db, a, { ...s, tagPacking: "auto" });
+  assert.match(await page(a), /<option value="legacy" selected>B · 旧网关兼容/);
+  saveSettings(db, a, { ...s, tagPacking: "standard" });
+  assert.match(await page(a), /<option value="standard" selected>A · 标准排列/);
+  db.close();
+});
+
 test("ZKC21B legacy decoder renders every pixel of weather and timetable; standard tags are unchanged",async()=>{
   const {db,a}=setup();
   const tag={name:"ZKC21B",mac:"ab:12",w:250,h:122};
@@ -281,7 +298,8 @@ test("ZKC21B legacy decoder renders every pixel of weather and timetable; standa
       assert.equal(oldRead(corrected),expected.px[i]);
     }
     assert.ok(broken>100);
-    for(const [manual,mode,compat] of [[true,"auto",true],[false,"auto",false],[true,"standard",false],[false,"legacy",true]] as const){
+    for(const manual of [true,false]) for(const mode of [undefined,"auto","legacy","standard"] as const){
+      const compat = mode !== "standard";
       upsertGateway(db,"g1","",[{...tag,manualSize:manual}]);
       saveSettings(db,a,{...getSettings(db,getDevice(db,a)!),tagPacking:mode});
       await sendTagImage(db,async(_g,_m,wire)=>{assert.deepEqual(wire,compat?corrected:frame);return true;},"g1",tag.mac,frame,"canvas");

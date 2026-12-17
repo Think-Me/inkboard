@@ -1,8 +1,14 @@
 import type { Db } from "../db.js";
 import { getDevice } from "../db.js";
 import { getGateway, tagMac } from "./db.js";
-import { getSettings } from "../data/devices.js";
+import { getSettings, type DeviceSettings } from "../data/devices.js";
 import type { publishImage } from "./mqtt.js";
+
+/** Reporting dimensions does not establish how the gateway reads odd rows.
+ * Existing "auto" settings follow the new default unless the user chose A. */
+export function packing213(settings: DeviceSettings): "standard" | "legacy" {
+  return settings.tagPacking === "standard" ? "standard" : "legacy";
+}
 
 /** Old Ai-M61 render.c used the flat byte index but x % 4 for its bit
  * offset. In a 250-wide canvas each odd row starts half-way into a byte.
@@ -26,8 +32,7 @@ export function sendTagImage(db: Db, send: typeof publishImage, gateway: string,
     const tag = target ? tags.find(t => t.mac === target || t.name === target) : tags.length === 1 ? tags[0] : undefined;
     const d = tag && getDevice(db, tagMac(gateway, tag.mac));
     if (d && tag?.w === 250 && tag.h === 122) {
-      const mode = getSettings(db, d).tagPacking ?? "auto";
-      if (mode === "legacy" || (mode === "auto" && tag.manualSize)) frame = legacy213(frame);
+      if (packing213(getSettings(db, d)) === "legacy") frame = legacy213(frame);
     }
   }
   return send(gateway, target, frame, kind);

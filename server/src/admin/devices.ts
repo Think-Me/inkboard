@@ -18,6 +18,7 @@ import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
 import { nextTagSend } from "../gateway/scheduler.js";
 import { pushCalibration213, requestDisplay } from "../gateway/push.js";
+import { packing213 } from "../gateway/wire.js";
 import { tagBatteryPercent, lastFrame } from "../gateway/db.js";
 import { renderTagFrame } from "../gateway/tagRender.js";
 import { toNative } from "../render/orient.js";
@@ -346,7 +347,7 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
             <select name="dayMinutes">${opts(String(s.schedule.dayMinutes), [["0", "不刷新"], ["10", "10"], ["15", "15"], ["20", "20"], ["30", "30"], ["60", "60"], ["120", "120"]])}</select> 分钟</div>
           <div class="row" style="margin-top:10px"><span>夜间每</span>
             <select name="nightMinutes">${opts(String(s.schedule.nightMinutes), [["0", "不刷新"], ["10", "10 分钟"], ["30", "30 分钟"], ["60", "1 小时"], ["120", "2 小时"], ["180", "3 小时"], ["360", "6 小时"]])}</select></div>
-          ${d.gateway_id && d.width === 250 ? html`<div class="row" style="margin-top:10px"><label>2.13 寸像素排列 <select name="tagPacking">${opts(s.tagPacking ?? "auto", [["auto", "自动识别"], ["standard", "A · 标准排列"], ["legacy", "B · 旧网关兼容（修复隔行错位）"]])}</select></label></div>` : ""}
+          ${d.gateway_id && d.width === 250 && d.height === 122 ? html`<div class="row" style="margin-top:10px"><label>2.13 寸像素排列 <select name="tagPacking">${opts(packing213(s), [["legacy", "B · 旧网关兼容（默认）"], ["standard", "A · 标准排列"]])}</select></label></div>` : ""}
           <p class="muted small" style="margin-bottom:0">${d.gateway_id ? "按播放列表通过 MQTT 定时下发。要刷新自定义模板，请在播放列表选择「自由排版」。上次下发仅表示消息已发送，网关心跳不代表屏幕刷新。" : "刷新越少越省电。日历、日期牌一天只变一次，夜间间隔可以调长。"}</p>
         </section>
         <div><button class="primary">保存播放设置</button></div>
