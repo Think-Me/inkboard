@@ -6,7 +6,10 @@ import type { Device } from "../db.js";
 import type { Panel } from "../panels.js";
 import { getSetting } from "../db.js";
 import { asDevice } from "../data/content.js";
+import { getSettings } from "../data/devices.js";
 import { getModeConfig } from "../data/modeConfig.js";
+import { prepareScreen, renderScreen } from "../frames.js";
+import { pack2bpp } from "../render/pack.js";
 import { messagesFor } from "../data/messages.js";
 import { currentPhotoId, loadPhoto } from "../data/photos.js";
 import { SCREENS } from "../frames.js";
@@ -22,9 +25,21 @@ const note = (text: string, w: number, h: number): CanvasDef => ({
   items: [{ type: "text", text, x: 8, y: Math.round(h / 2) - 6, size: 12, color: 0, font: "fusion" }],
 });
 
-/** A 2bpp frame for `mode` drawn for a tag's small panel. */
+/** A 2bpp frame for `mode` drawn for a tag's panel. */
 export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: string): Promise<Uint8Array> {
   const w = panel.width, h = panel.height;
+  // 4.2" (400×300) is as capable as an inkboard screen: use the full layout (icons,
+  // Chinese labels, forecast, humidity curve) via the same pipeline as canvasFor().
+  if (w >= 400) {
+    const now = new Date();
+    return asDevice(d.mac, async () => {
+      const settings = getSettings(db, d);
+      const extra = await prepareScreen(db, mode, now);
+      const canvas = renderScreen(panel, { ...extra, now, font: settings.font, batteryV: d.battery_v ?? undefined }, mode);
+      return pack2bpp(canvas, panel);
+    });
+  }
+  // 2.13" (250×122): compact gateway canvas rendering (full layouts overflow on it).
   switch (mode) {
     case "weather": {
       try {
