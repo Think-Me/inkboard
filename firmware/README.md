@@ -31,6 +31,8 @@ ESP32 墨水屏的固件，在 InkSight 固件的基础上改的。它做的事�
 - **2.13 寸像素排列**：新网关复刻了 Ai-M61 网关的打包方式，配合服务端默认的「B · 旧网关兼容」排列。若某块 2.13 寸价签显示错乱，在设备页把它切回默认 B 排列；「A 标准」排列需要用修正版 render，当前网关固件不支持。
 
 > 注意：网关固件约 1.45MB。`partitions/custom_wroom32e.csv` 已把 app0/app1 扩到 0x180000（1.5MB）、spiffs 缩到 0xE0000，给网关留了 ~116KB 余量。**改过分区表，务必用 USB 重新烧录整包**（`pio run -e epd_75_uc8179_c3_promini_gateway -t upload`，会一并写入新分区表）；OTA 只换 app 槽、不改分区表。后续加功能前先看实际 `firmware.bin` 是否 ≤ 0x180000。
+>
+> 上传报 `No serial data received` / `Unable to verify flash chip connection`：这块板走 ESP32-C3 原生 USB 串口，环境里已固定 `upload_speed = 115200`，并由 `upload_no_stub.py` 给 esptool 加 `--no-stub`（走 ROM loader，不用 stub）。若仍失败，按住 BOOT 点一下 RESET、松开 BOOT 进入下载模式后再上传。
 
 每个环境还有几个变体：`_led5` 是给 LED 接在 GPIO5 上的旧板子用的（新板子的 LED 在 GPIO3）；`_test` 每分钟醒一次，配合 `tools/mock_server.py` 测功能；`_selftest` 不联网，直接显示一张 1 像素线条、小字和四色色块的测试图，用来看屏幕本身的显示效果。
 
