@@ -338,7 +338,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     if (d.gateway_id) {
       // BLE tag: drop the logical device + its cached frame, and remove it from the
       // gateway's stored tag list so the gateway page doesn't keep a dead link.
-      const raw = d.mac.split(":").slice(2).join(":");
+      const raw = d.mac.split(":").slice(1).join(":");
       db.prepare("DELETE FROM tag_frame WHERE mac = ?").run(d.mac);
       deleteDevice(db, d.mac);
       const gw = db.prepare("SELECT devices FROM gateway WHERE id = ?").get(d.gateway_id) as { devices: string } | undefined;

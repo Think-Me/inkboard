@@ -15,7 +15,7 @@ export function gatewayRoutes(app: Hono, db: Db): void {
         <span class="pill ${g.online ? "ok" : ""}">${g.online ? "在线" : "离线"}</span></div>
       <p class="muted small" style="margin:8px 0 12px">${g.devices.length} 块价签 · 心跳 ${g.heartbeatSec || 5}s</p>
       ${g.devices.length
-        ? g.devices.map((d) => html`<a href="/devices/${tagMac(g.id, d.mac)}" class="card" style="display:block;margin-bottom:6px;padding:10px 12px;text-decoration:none">
+        ? g.devices.map((d) => html`<a href="/devices/${tagMac(d.mac)}" class="card" style="display:block;margin-bottom:6px;padding:10px 12px;text-decoration:none">
             <span style="font-weight:500">🖥 ${d.name}</span>${d.w && d.h ? html`<span class="muted"> · ${d.w}×${d.h}</span>` : ""}
             <span class="muted" style="float:right">打开 →</span></a>`)
         : html`<p class="muted small">暂无价签</p>`}

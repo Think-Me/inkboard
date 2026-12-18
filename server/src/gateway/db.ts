@@ -25,6 +25,98 @@ export function initGatewayDb(db: Db): void {
       heartbeat_sec INTEGER NOT NULL DEFAULT 0
     );
   `);
+  migrateTagIdentity(db);
+}
+
+const TAG_IDENTITY_MIGRATION = "migration:tag-identity-v2";
+
+/**
+ * Legacy records keyed a tag as `tag:<gateway>:<mac>`, so the same physical tag seen on two
+ * gateways became two devices on the overview. Collapse them into `tag:<mac>`: keep one
+ * record per BLE MAC (the most recently seen one), carry over its settings/frame and let
+ * `gateway_id` be the only field that changes when the tag moves. Runs once at startup.
+ */
+function migrateTagIdentity(db: Db): void {
+  if (db.prepare("SELECT 1 FROM setting WHERE key = ?").get(TAG_IDENTITY_MIGRATION)) return;
+  // tag_frame references device(mac); renaming the parent first is a temporary FK
+  // violation. Defer the checks to COMMIT, when both rows use the canonical MAC.
+  db.exec("BEGIN");
+  db.exec("PRAGMA defer_foreign_keys = ON");
+  try {
+    collapseLegacyTagMacs(db);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+function collapseLegacyTagMacs(db: Db): void {
+  const rows = db.prepare("SELECT mac FROM device WHERE mac LIKE 'TAG:%:%'").all() as { mac: string }[];
+  const groups = new Map<string, string[]>();
+  for (const { mac } of rows) {
+    const parts = mac.split(":");
+    // `tag:<mac>` already has a hex byte as its second segment — leave it alone.
+    if (/^[0-9a-f]{2}$/i.test(parts[1] ?? "")) continue;
+    const raw = parts.slice(2).join(":");
+    if (!raw) continue;
+    const list = groups.get(raw) ?? [];
+    list.push(mac);
+    groups.set(raw, list);
+  }
+  for (const [raw, legacy] of groups) {
+    const canonical = tagMac(raw);
+    const present = [...new Set([...legacy, canonical])]
+      .filter(m => db.prepare("SELECT 1 FROM device WHERE mac = ?").get(m));
+    if (!present.length) continue;
+    let keeper = canonical;
+    if (!present.includes(keeper)) {
+      const seen = present.map(m => ({
+        m, last: String((db.prepare("SELECT last_seen FROM device WHERE mac = ?").get(m) as { last_seen: string | null } | undefined)?.last_seen ?? ""),
+      }));
+      seen.sort((a, b) => b.last.localeCompare(a.last));
+      keeper = seen[0].m;
+    }
+    for (const old of present) {
+      if (old === keeper) continue;
+      mergeTagRecord(db, old, keeper);
+      db.prepare("DELETE FROM tag_frame WHERE mac = ?").run(old);
+      db.prepare("DELETE FROM telemetry WHERE mac = ?").run(old);
+      db.prepare("DELETE FROM device WHERE mac = ?").run(old);
+    }
+    if (keeper !== canonical) renameTagMac(db, keeper, canonical);
+  }
+  db.prepare("INSERT OR REPLACE INTO setting(key, value) VALUES (?, ?)").run(TAG_IDENTITY_MIGRATION, "1");
+}
+
+/** Move a legacy record's per-screen settings and frame onto the surviving device. */
+function mergeTagRecord(db: Db, from: string, to: string): void {
+  moveSettingKeys(db, from, to);
+  const frame = db.prepare("SELECT frame, portrait FROM tag_frame WHERE mac = ?").get(from) as
+    { frame: Uint8Array; portrait: number } | undefined;
+  if (frame && !db.prepare("SELECT 1 FROM tag_frame WHERE mac = ?").get(to))
+    db.prepare("INSERT OR REPLACE INTO tag_frame(mac, frame, portrait) VALUES (?, ?, ?)").run(to, frame.frame, frame.portrait);
+}
+
+function renameTagMac(db: Db, from: string, to: string): void {
+  moveSettingKeys(db, from, to);
+  db.prepare("UPDATE device SET mac = ? WHERE mac = ?").run(to, from);
+  db.prepare("UPDATE tag_frame SET mac = ? WHERE mac = ?").run(to, from);
+  db.prepare("UPDATE telemetry SET mac = ? WHERE mac = ?").run(to, from);
+}
+
+/** Rewrite `d:<mac>:*` / `tag-size:<mac>` keys; the surviving record wins on collision. */
+function moveSettingKeys(db: Db, from: string, to: string): void {
+  if (from === to) return;
+  const rows = db.prepare("SELECT key FROM setting").all() as { key: string }[];
+  for (const { key } of rows) {
+    if (!key.includes(from)) continue;
+    const target = key.split(from).join(to);
+    if (db.prepare("SELECT 1 FROM setting WHERE key = ?").get(target))
+      db.prepare("DELETE FROM setting WHERE key = ?").run(key);
+    else
+      db.prepare("UPDATE setting SET key = ? WHERE key = ?").run(target, key);
+  }
 }
 
 function row(g: { id: string; last_seen: number; content: string; devices: string; todo_items: string; heartbeat_sec: number }, now: number): Gateway {
@@ -78,15 +170,19 @@ export function setHeartbeatSec(db: Db, id: string, sec: number): void {
   `).run(id, sec);
 }
 
-/** A tag's logical MAC in the device table (synthetic, never clashes with an ESP32 MAC). */
-export function tagMac(gwId: string, tagMac: string): string {
-  return normalizeMac(`tag:${gwId}:${tagMac}`);
+/**
+ * A tag's logical MAC in the device table (synthetic, never clashes with an ESP32 MAC).
+ * Keyed by the BLE MAC alone: a tag carried between gateways keeps one device record, and
+ * `device.gateway_id` carries which gateway it currently reports through.
+ */
+export function tagMac(bleMac: string): string {
+  return normalizeMac(`tag:${bleMac}`);
 }
 
 export function tagWithSize(db: Db, gwId: string, tag: TagDevice): TagDevice {
   if (tag.w && tag.h && !tag.manualSize) return tag;
   // Some old gateways report only a BLE advertising name, even for a 4.2" tag.
-  const model = rawSetting(db, "tag-size:" + tagMac(gwId, tag.mac)) ?? tag.name;
+  const model = rawSetting(db, "tag-size:" + tagMac(tag.mac)) ?? tag.name;
   if (/zkc42b/i.test(model)) return { ...tag, w: 400, h: 300, manualSize: true };
   if (/zkc21b/i.test(model)) return { ...tag, w: 250, h: 122, manualSize: true };
   return tag;
@@ -98,7 +194,7 @@ export function tagWithSize(db: Db, gwId: string, tag: TagDevice): TagDevice {
  * screen. New tags are bound to the first administrator.
  */
 export function upsertTagDevice(db: Db, gwId: string, tag: TagDevice): string {
-  const mac = tagMac(gwId, tag.mac);
+  const mac = tagMac(tag.mac);
   const panel = tagPanel(tag.w ?? 250, tag.h ?? 122);
   const nowIso = new Date().toISOString();
   const batteryV = typeof tag.battery_mv === "number" ? tag.battery_mv / 1000 : null;
@@ -148,9 +244,9 @@ export function setLastMode(db: Db, mac: string, mode: string, frame: Uint8Array
 }
 
 /**
- * Deletes a gateway and the tags registered under it. A tag's device record carries the
- * gateway in its synthetic MAC (`tag:{gw}:{raw}`), so the same physical tag connected to
- * another (online) gateway has its own record and is left untouched.
+ * Deletes a gateway and the devices currently reporting through it. A tag's device id is
+ * its BLE MAC alone, so one that has since moved to another gateway (or is offline and
+ * will reappear elsewhere) is left untouched.
  */
 export function deleteGateway(db: Db, id: string): void {
   db.prepare("DELETE FROM tag_frame WHERE mac IN (SELECT mac FROM device WHERE gateway_id = ?)").run(id);

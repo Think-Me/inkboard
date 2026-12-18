@@ -2,12 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { createApp } from "../src/app.js";
-import { getDevice, openDb, rawSetting, registerDevice, setDeviceOwner, touchDevice } from "../src/db.js";
+import { getDevice, normalizeMac, openDb, rawSetting, registerDevice, setDeviceOwner, touchDevice } from "../src/db.js";
 import { createUser } from "../src/data/users.js";
 import { getSettings, saveSettings } from "../src/data/devices.js";
 import { runAs, currentUser, currentDevice } from "../src/scope.js";
 import { gatewayApiRoutes } from "../src/gateway/api.js";
-import { initGatewayDb, lastFrame, tagWithSize, upsertGateway, upsertTagDevice } from "../src/gateway/db.js";
+import { initGatewayDb, lastFrame, tagMac, tagWithSize, upsertGateway, upsertTagDevice } from "../src/gateway/db.js";
 import { PRESET_TEMPLATES } from "../src/gateway/presets.js";
 import { resolveCanvas, galleryWeather } from "../src/gateway/templateData.js";
 import { renderCanvas, renderCanvasObj, renderCanvasPng } from "../src/gateway/canvas.js";
@@ -78,6 +78,50 @@ test("250px rows share a byte: odd rows use the flat pixel offset", () => {
   const rgb = new Uint8Array(250 * 122 * 3);
   for (let i = 0; i < 250 * 122; i++) rgb.fill([0,255,170,85][i % 4], i * 3, i * 3 + 3);
   assert.ok(dither2bpp({ width: 250, height: 122, rgb }).every(b => b === 0x1b));
+});
+
+test("one tag stays a single device when it moves between gateways", () => {
+  const db = openDb(":memory:");
+  createUser(db, "tester", "test-password");
+  initGatewayDb(db);
+  const tag = { name: "Movable", mac: "d2:6a:22:71:28:a4", w: 400, h: 300 };
+  upsertGateway(db, "gw001", "", [tag]);
+  upsertGateway(db, "gw002", "", [tag]);
+  const at001 = upsertTagDevice(db, "gw001", tag);
+  const at002 = upsertTagDevice(db, "gw002", tag);
+  assert.equal(at001, at002);
+  assert.equal(at002, tagMac(tag.mac));
+  assert.equal(getDevice(db, at002)?.gateway_id, "gw002");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM device").get() as { n: number }).n, 1);
+  upsertTagDevice(db, "gw001", tag);
+  assert.equal(getDevice(db, at002)?.gateway_id, "gw001");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM device").get() as { n: number }).n, 1);
+  db.close();
+});
+
+test("legacy per-gateway tag records collapse into one device on startup", () => {
+  const db = openDb(":memory:");
+  createUser(db, "tester", "test-password");
+  const old1 = normalizeMac("tag:gw001:d2:6a:22:71:28:a4");
+  const old2 = normalizeMac("tag:gw002:d2:6a:22:71:28:a4");
+  db.exec("CREATE TABLE tag_frame (mac TEXT PRIMARY KEY REFERENCES device(mac) ON DELETE CASCADE, frame BLOB NOT NULL, portrait INTEGER NOT NULL DEFAULT 0)");
+  for (const [mac, seen] of [[old1, "2026-12-18T10:00:00.000Z"], [old2, "2026-12-19T10:00:00.000Z"]] as const) {
+    db.prepare("INSERT INTO device(mac, key, created_at, last_seen, gateway_id) VALUES (?, ?, ?, ?, ?)")
+      .run(mac, "k-" + mac, seen, seen, mac.includes("GW001") ? "gw001" : "gw002");
+  }
+  db.prepare("INSERT INTO tag_frame(mac, frame, portrait) VALUES (?, ?, 0)").run(old2, new Uint8Array([1, 2, 3]));
+  db.prepare("INSERT INTO setting(key, value) VALUES (?, ?)").run(`d:${old2}:mode:calendar`, "saved");
+
+  initGatewayDb(db); // runs the one-time migration
+
+  const canonical = tagMac("d2:6a:22:71:28:a4");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM device").get() as { n: number }).n, 1);
+  assert.ok(getDevice(db, canonical));
+  assert.equal(getDevice(db, canonical)?.gateway_id, "gw002"); // most recently seen record wins
+  assert.deepEqual(lastFrame(db, canonical)?.frame, new Uint8Array([1, 2, 3]));
+  assert.equal(rawSetting(db, `d:${canonical}:mode:calendar`), "saved");
+  assert.equal(rawSetting(db, `d:${old2}:mode:calendar`), undefined);
+  db.close();
 });
 
 function setup() {

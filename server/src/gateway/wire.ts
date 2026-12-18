@@ -30,7 +30,7 @@ export function sendTagImage(db: Db, send: typeof publishImage, gateway: string,
   if (frame.length === 7625) {
     const tags = getGateway(db, gateway)?.devices ?? [];
     const tag = target ? tags.find(t => t.mac === target || t.name === target) : tags.length === 1 ? tags[0] : undefined;
-    const d = tag && getDevice(db, tagMac(gateway, tag.mac));
+    const d = tag && getDevice(db, tagMac(tag.mac));
     if (d && tag?.w === 250 && tag.h === 122) {
       if (packing213(getSettings(db, d)) === "legacy") frame = legacy213(frame);
     }

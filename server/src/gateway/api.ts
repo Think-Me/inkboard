@@ -28,7 +28,7 @@ const indexHtml = fileURLToPath(new URL("../../assets/gateway/index.html", impor
 /** Marks the mode last pushed to a tag (the overview echoes this instead of the playlist). */
 function markTagMode(db: Db, gwId: string, dev: string, mode: string, frame: Uint8Array): void {
   const tag = getGateway(db, gwId)?.devices.find((d) => d.mac === dev || d.name === dev);
-  if (tag && getOwnDevice(db, tagMac(gwId, tag.mac))) setLastMode(db, tagMac(gwId, tag.mac), mode, frame);
+  if (tag && getOwnDevice(db, tagMac(tag.mac))) setLastMode(db, tagMac(tag.mac), mode, frame);
 }
 
 function validCanvas(c: CanvasDef): boolean {
@@ -50,7 +50,7 @@ export function gatewayApiRoutes(app: Hono, db: Db, send = publishImage): void {
   app.get("/api/canvas/presets", (c) => c.json({ presets: PRESET_TEMPLATES }));
 
   const visible = (g: ReturnType<typeof listGateways>[number]) => ({
-    ...g, devices: g.devices.filter(tag => getOwnDevice(db, tagMac(g.id, tag.mac))),
+    ...g, devices: g.devices.filter(tag => getOwnDevice(db, tagMac(tag.mac))),
   });
   app.get("/api/gateways", (c) => c.json(listGateways(db).map(visible)));
   app.get("/api/canvas/presets/:id/preview", c => {
@@ -114,7 +114,7 @@ export function gatewayApiRoutes(app: Hono, db: Db, send = publishImage): void {
   const target = (gwId: string, dev: string) => {
     const gw = getGateway(db, gwId);
     const tag = gw?.devices.find(t => t.mac === dev) ?? gw?.devices.find(t => t.name === dev);
-    const d = tag && getOwnDevice(db, tagMac(gwId, tag.mac));
+    const d = tag && getOwnDevice(db, tagMac(tag.mac));
     return gw && tag && d ? { gw, tag, d } : undefined;
   };
   app.post("/api/gateways/:id/model", async c => {

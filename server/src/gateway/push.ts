@@ -19,7 +19,7 @@ const CONTENT_TYPE: Record<string, string> = {
 
 /** The tag's raw id (mac/name) from its synthetic device MAC "tag:{gw}:{raw}". */
 export function tagRawMac(mac: string): string {
-  return mac.split(":").slice(2).join(":");
+  return mac.split(":").slice(1).join(":");
 }
 
 /** Renders `mac` (a tag) and streams it to its gateway. Non-tag devices are ignored. */
