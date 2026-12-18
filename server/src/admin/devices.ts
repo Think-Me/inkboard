@@ -151,10 +151,11 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     const t = now();
     const devices = listDevices(db);
     const last = listMessages(db)[0];
-    const cards = devices.map((d) => {
+    const cards = devices.map((d, i) => {
       const s = getSettings(db, d);
       const panel = panelOf(d);
       const isTag = !!d.gateway_id;
+      const moveBtn = (dir: "up" | "down", enabled: boolean) => enabled ? html`<form method="post" action="/admin/devices/${d.mac}/move" style="display:inline"><input type="hidden" name="dir" value="${dir}"><button class="link" title="${dir === "up" ? "上移" : "下移"}" style="padding:2px 4px">${icon(dir, 16)}</button></form>` : "";
       // a tag's raw id lives after the "tag:{gw}:" prefix of its synthetic MAC
       const tagRaw = isTag ? d.mac.split(":").slice(2).join(":") : "";
       const nw = nextWake(d, s, t);
@@ -166,7 +167,12 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
       return html`<section class="card">
         <div class="spread" style="align-items:flex-start"><div><h2 style="margin:0">${deviceName(db, d, s)}</h2>
           <code class="mac" title="MAC 地址">${isTag ? macTail(tagRaw) : d.mac}</code>
-          ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : ""}</div>${status(d, s, t)}</div>
+          ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : ""}</div>
+          <div class="row" style="gap:4px">
+            ${devices.length > 1 ? moveBtn("up", i > 0) : ""}
+            ${devices.length > 1 ? moveBtn("down", i < devices.length - 1) : ""}
+            ${status(d, s, t)}
+          </div></div>
         <p class="muted small" style="margin:8px 0 12px">正在播放：${current}</p>
         ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + ((d.gateway_id ? d.tag_sent_at : d.last_seen) ?? ""))}" alt="当前画面"></a>` : ""}
         <div class="stats"><div class="stat"><small>电量</small><b>${isTag ? (d.battery_v ? `${tagBatteryPercent(Math.round(d.battery_v * 1000))}%` : "—") : battery(d.battery_v)}</b></div>
@@ -302,6 +308,23 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
   });
 
   // unbind: the device forgets its owner, settings and content, and shows a fresh pairing code
+  // overview: move a screen card up / down and persist the order for this user
+  app.post("/admin/devices/:mac/move", async (c) => {
+    const d = own(c);
+    if (!d) return c.redirect("/");
+    const b = await c.req.parseBody();
+    const dir = String(b.dir ?? "");
+    const order = listDevices(db);
+    const i = order.findIndex((x) => x.mac === d.mac);
+    const j = dir === "up" ? i - 1 : dir === "down" ? i + 1 : i;
+    if (i >= 0 && j >= 0 && j < order.length && j !== i) {
+      const [item] = order.splice(i, 1);
+      order.splice(j, 0, item);
+    }
+    for (let k = 0; k < order.length; k++) db.prepare("UPDATE device SET sort_order = ? WHERE mac = ?").run(k, order[k].mac);
+    return c.redirect("/");
+  });
+
   app.post("/admin/devices/:mac/delete", (c) => {
     const d = own(c);
     if (!d) return c.redirect("/");

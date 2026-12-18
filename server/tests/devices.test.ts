@@ -104,3 +104,24 @@ test("admin: device page saves the playlist form; push, unpin, previews, dashboa
   await app.request("/admin/messages", { method: "POST", body: new URLSearchParams({ text: "早点回家", from: "妈妈", push: "on" }) });
   assert.equal(getSettings(db, dev()).pin?.mode, "messages");
 });
+
+test("admin: overview card order can be changed manually and stays stable", async () => {
+  const db = openDb(":memory:");
+  const A = "12:34:56:AB:CD:01", B = "12:34:56:AB:CD:02";
+  registerDevice(db, A);
+  registerDevice(db, B);
+  touchDevice(db, A, { panel: "se0398", width: 800, height: 480, colors: 4 });
+  touchDevice(db, B, { panel: "se0398", width: 800, height: 480, colors: 4 });
+  const app = createApp(db, { testUser: true, now: () => at(12) });
+  const order = async () => {
+    const html = await (await app.request("/")).text();
+    return html.indexOf(A) < html.indexOf(B) ? [A, B] : [B, A];
+  };
+  await order();
+  const r = await app.request(`/admin/devices/${B}/move`, { method: "POST", body: new URLSearchParams({ dir: "up" }) });
+  assert.equal(r.status, 302);
+  assert.deepEqual(await order(), [B, A]);
+  // a later heartbeat (last_seen) must not shuffle the order
+  touchDevice(db, A, { rssi: -55 });
+  assert.deepEqual(await order(), [B, A]);
+});

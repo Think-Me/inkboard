@@ -40,6 +40,8 @@ export interface Device {
   /** The mode last pushed to the device (tags are push-only; for the overview echo). */
   last_mode: string | null;
   refresh_request: number;
+  /** Manual card order on the overview (null = never set; appended after ordered ones). */
+  sort_order: number | null;
 }
 
 export type Db = DatabaseSync;
@@ -69,7 +71,8 @@ export function openDb(path: string): Db {
       ssid       TEXT,
       server     TEXT,
       gateway_id TEXT,
-      last_mode  TEXT
+      last_mode  TEXT,
+      sort_order INTEGER
     );
     CREATE TABLE IF NOT EXISTS telemetry (
       mac       TEXT NOT NULL,
@@ -123,6 +126,7 @@ export function openDb(path: string): Db {
   if (!dcols.includes("server")) db.exec("ALTER TABLE device ADD COLUMN server TEXT");
   if (!dcols.includes("gateway_id")) db.exec("ALTER TABLE device ADD COLUMN gateway_id TEXT");
   if (!dcols.includes("last_mode")) db.exec("ALTER TABLE device ADD COLUMN last_mode TEXT");
+  if (!dcols.includes("sort_order")) db.exec("ALTER TABLE device ADD COLUMN sort_order INTEGER");
   const pcols = (db.prepare("PRAGMA table_info(photo)").all() as { name: string }[]).map((c) => c.name);
   if (!pcols.includes("user_id")) db.exec("ALTER TABLE photo ADD COLUMN user_id INTEGER");
   reseedInheritedStudy(db);
@@ -161,8 +165,8 @@ export function getDevice(db: Db, mac: string): Device | undefined {
 export function listDevices(db: Db): Device[] {
   const u = currentUser();
   return (u === undefined
-    ? db.prepare("SELECT * FROM device ORDER BY last_seen DESC").all()
-    : db.prepare("SELECT * FROM device WHERE owner_id = ? ORDER BY last_seen DESC").all(u)) as unknown as Device[];
+    ? db.prepare("SELECT * FROM device ORDER BY (sort_order IS NULL), sort_order, created_at, mac").all()
+    : db.prepare("SELECT * FROM device WHERE owner_id = ? ORDER BY (sort_order IS NULL), sort_order, created_at, mac").all(u)) as unknown as Device[];
 }
 
 /** The device if the current user may see it (any device outside a user's context). */
