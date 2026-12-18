@@ -15,6 +15,8 @@ extern String cfgPendingPairCode;
 extern bool   cfgGatewayMode;   // BLE gateway mode (needs USB power, stays awake)
 void saveGatewayMode(bool enabled);
 #endif
+extern bool   cfgBtnNoRefresh;  // button wake: skip screen refresh, only open the web UI
+void saveBtnNoRefresh(bool enabled);
 
 // ── NVS operations ──────────────────────────────────────────
 

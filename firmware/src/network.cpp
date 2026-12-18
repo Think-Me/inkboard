@@ -19,6 +19,7 @@
 // ── Time state ──────────────────────────────────────────────
 int curHour, curMin, curSec;
 static unsigned long lastHeartbeatAt = 0;
+static unsigned long lastHeartbeatAttemptAt = 0;
 bool g_userAborted = false;
 bool g_suppressAbortCheck = false;
 
@@ -388,6 +389,12 @@ bool postHeartbeat(bool force) {
     if (!force && lastHeartbeatAt != 0 && now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) {
         return true;
     }
+    // After a failed attempt, don't retry on every loop() (HTTPS/TLS can block for
+    // seconds and would starve the web UI); retry at most once per 60 s.
+    if (!force && lastHeartbeatAttemptAt != 0 && now - lastHeartbeatAttemptAt < 60000UL) {
+        return true;
+    }
+    lastHeartbeatAttemptAt = now;
     if (!ensureDeviceToken()) return false;
 
     float v = readBatteryVoltage();

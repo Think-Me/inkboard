@@ -18,6 +18,7 @@ int    cfgSleepMin;
 String cfgConfigJson;
 String cfgDeviceToken;
 String cfgPendingPairCode;
+bool   cfgBtnNoRefresh = false;
 #if defined(INK_GATEWAY)
 bool   cfgGatewayMode = false;
 #endif
@@ -85,6 +86,7 @@ void loadConfig() {
         cfgConfigJson = "";
         cfgDeviceToken = "";
         cfgPendingPairCode = "";
+        cfgBtnNoRefresh = false;
         g_wifiCount = 0;
         return;
     }
@@ -96,6 +98,7 @@ void loadConfig() {
     cfgConfigJson   = prefs.isKey("config_json") ? prefs.getString("config_json", "") : "";  // (no error log when unset)
     cfgDeviceToken  = prefs.getString("device_token", "");
     cfgPendingPairCode = prefs.isKey("pair_code") ? prefs.getString("pair_code", "") : "";
+    cfgBtnNoRefresh = prefs.getBool("btn_no_refresh", false);
 #if defined(INK_GATEWAY)
     cfgGatewayMode  = prefs.getBool("gw_mode", false);
 #endif
@@ -344,3 +347,10 @@ void saveGatewayMode(bool enabled) {
     cfgGatewayMode = enabled;
 }
 #endif
+
+void saveBtnNoRefresh(bool enabled) {
+    prefs.begin("inksight", false);
+    prefs.putBool("btn_no_refresh", enabled);
+    prefs.end();
+    cfgBtnNoRefresh = enabled;
+}

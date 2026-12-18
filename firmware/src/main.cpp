@@ -512,6 +512,7 @@ static bool fetchAndDisplayVocabPack() {
 static void checkConfigButton();
 static void triggerImmediateRefresh(bool nextMode = false, bool keepWiFi = false, bool partialVocabRating = false, const uint8_t *partialOldImage = nullptr, bool skipNtp = false);
 static void handleLiveMode();
+static bool gatewayModeActive();
 static bool temporaryOnlineActive(unsigned long now);
 static bool temporaryOnlineExpired(unsigned long now);
 static void clearTemporaryOnlineWindow();
@@ -1270,6 +1271,17 @@ void setup() {
     }
 #endif
 
+#if defined(OTA_WEBUI)
+    if (ctx.wakeupReason == WakeupReason::BUTTON && cfgBtnNoRefresh) {
+        // Button wake set to "web only": skip the frame fetch/panel refresh.
+        Serial.println("[BTN] Button wake: skipping display refresh (web-only window)");
+        extendTemporaryOnlineWindow("button wakeup (no refresh)");
+        ctx.state = DeviceState::DISPLAYING;
+        ctx.setupDoneAt = millis();
+        return;
+    }
+#endif
+
 #if AUTO_BOOT_AI_CHAT && defined(BOARD_HAS_AUDIO)
     Serial.println("[AI CHAT] Auto boot enabled, entering conversation mode");
     ledFeedback("ack");
@@ -1842,8 +1854,10 @@ static void runCalendarOnly() {
 // again later -- backing off while offline, but always waking after midnight.
 static void offlineFallback(const char *reason) {
     if (WiFi.status() == WL_CONNECTED && !clockSyncedThisBoot()) clockSyncNtp(4000);  // the server may be down, the internet not
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
+    if (!gatewayModeActive()) {
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_OFF);
+    }
     if (!offlineShow()) showFailureDiagnostic(reason);
     ledFeedback("fail");
     ctx.state = DeviceState::DISPLAYING;
@@ -1986,6 +2000,14 @@ static void handleWiFiFailure() {
 
 // ── Live mode ───────────────────────────────────────────────
 
+static bool gatewayModeActive() {
+#if defined(INK_GATEWAY)
+    return cfgGatewayMode;
+#else
+    return false;
+#endif
+}
+
 static void handleLiveMode() {
     if (!ctx.liveMode) return;
 
@@ -1993,7 +2015,7 @@ static void handleLiveMode() {
     if (ctx.temporaryOnlineUntil != 0 && alwaysActive) {
         clearTemporaryOnlineWindow();
     }
-    if (temporaryOnlineExpired(now) && !focusListening && !alwaysActive) {
+    if (temporaryOnlineExpired(now) && !focusListening && !alwaysActive && !gatewayModeActive()) {
         ctx.liveMode = false;
         clearTemporaryOnlineWindow();
         if (WiFi.status() == WL_CONNECTED) {
@@ -2039,7 +2061,7 @@ static void handleLiveMode() {
             extendTemporaryOnlineWindow("remote action");
             return;
         }
-        if (!focusListening && !alwaysActive) {
+        if (!focusListening && !alwaysActive && !gatewayModeActive()) {
             ctx.liveMode = false;
             postRuntimeMode("interval");
             if (shouldExitLive) {
@@ -2053,7 +2075,7 @@ static void handleLiveMode() {
         }
         return;
     }
-    if (shouldExitLive && ctx.temporaryOnlineUntil == 0) {
+    if (shouldExitLive && ctx.temporaryOnlineUntil == 0 && !gatewayModeActive()) {
         ctx.liveMode = false;
         postRuntimeMode("interval");
         WiFi.disconnect(true);
@@ -2075,7 +2097,7 @@ static void handleLiveMode() {
             Serial.println("[LIVE] Fallback refresh complete, temporary window remains active");
             return;
         }
-        if (!focusListening && !alwaysActive) {
+        if (!focusListening && !alwaysActive && !gatewayModeActive()) {
             ctx.liveMode = false;
             postRuntimeMode("interval");
             Serial.println("[LIVE] Fallback refresh complete, entering interval deep sleep");

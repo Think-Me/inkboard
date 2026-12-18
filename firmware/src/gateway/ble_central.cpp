@@ -145,7 +145,9 @@ void ble_central_init() {
 void ble_central_pump() {
     if (!bleInited) return;
     for (int i = 0; i < INK_SLOT_MAX; i++) {
-        if (clients[i] && !clients[i]->isConnected()) {
+        // Never touch a slot while connectTask is still connecting it (that would
+        // delete the client out from under connectTask → double free / heap corruption).
+        if (clients[i] && !connecting[i] && !clients[i]->isConnected()) {
             LOG_I("slot=%d disconnected, recycling\r\n", i);
             cmdChars[i] = nullptr;
             NimBLEDevice::deleteClient(clients[i]);

@@ -46,6 +46,12 @@ button:disabled{background:#999}.bar{height:12px;background:#eee;border-radius:6
   <p><button id="sb" onclick="saveServer()">保存服务器地址</button></p>
   <p class="muted" id="smsg"></p>
 </div>
+<div class="card" id="wakeCard" style="display:none">
+  <h2 style="font-size:1rem;margin:0 0 .5rem">按键唤醒</h2>
+  <p class="muted" style="margin:.2rem 0 .6rem">短按按键（GPIO3→GND）默认会联网刷新屏幕，然后保持本页可用 10 分钟。勾选后唤醒只开本页、不刷新屏幕。</p>
+  <p><label><input type="checkbox" id="wnr" onchange="setWnr()"> 唤醒时不刷新屏幕</label></p>
+  <p class="muted" id="wmsg"></p>
+</div>
 <div class="card" id="gwCard" style="display:none">
   <h2 style="font-size:1rem;margin:0 0 .5rem">蓝牙网关模式</h2>
   <p class="muted" style="margin:.2rem 0 .6rem">开启后本设备常驻扫描蓝牙价签并连接 MQTT，不休眠——需插 USB 常电，电池供电不适用。关闭则恢复普通刷屏深睡。</p>
@@ -53,6 +59,21 @@ button:disabled{background:#999}.bar{height:12px;background:#eee;border-radius:6
   <p class="muted" id="gwMsg"></p>
 </div>
 <script>
+function loadWnr(){
+  fetch('/wake_cfg').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+    document.getElementById('wakeCard').style.display='block';
+    document.getElementById('wnr').checked=!!d.no_refresh;
+    document.getElementById('wmsg').textContent=d.no_refresh?'当前：唤醒不刷屏':'当前：唤醒会刷新屏幕';
+  }).catch(function(){});
+}
+function setWnr(){
+  var v=document.getElementById('wnr').checked?'1':'0';
+  fetch('/wake_cfg',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'no_refresh='+v})
+    .then(function(r){return r.json()}).then(function(d){
+      document.getElementById('wmsg').textContent=d.ok?(v==='1'?'已保存：唤醒不刷屏':'已保存：唤醒会刷新屏幕'):'保存失败';
+    }).catch(function(){document.getElementById('wmsg').textContent='请求出错'});
+}
+loadWnr();
 function loadGw(){
   fetch('/gw_mode').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
     document.getElementById('gwCard').style.display='block';
@@ -161,6 +182,19 @@ void startOtaWebUI() {
         Serial.printf("[OTA-WEB] Server URL saved: %s\n", url.c_str());
         otaServer.send(200, "application/json",
                        "{\"ok\":true,\"server\":\"" + otaJsonEscape(url) + "\"}");
+    });
+    otaServer.on("/wake_cfg", HTTP_GET, []() {
+        otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+        otaServer.send(200, "application/json",
+                       String("{\"no_refresh\":") + (cfgBtnNoRefresh ? "true" : "false") + "}");
+    });
+    otaServer.on("/wake_cfg", HTTP_POST, []() {
+        otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+        bool noRefresh = otaServer.arg("no_refresh") == "1";
+        saveBtnNoRefresh(noRefresh);
+        Serial.printf("[OTA-WEB] Button wake no-refresh: %s\n", noRefresh ? "ON" : "OFF");
+        otaServer.send(200, "application/json",
+                       String("{\"ok\":true,\"no_refresh\":") + (noRefresh ? "true" : "false") + "}");
     });
     otaServer.on("/ota_status", HTTP_GET, []() {
         otaServer.sendHeader("Access-Control-Allow-Origin", "*");

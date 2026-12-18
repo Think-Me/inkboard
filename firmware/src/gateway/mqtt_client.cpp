@@ -23,7 +23,7 @@ static volatile uint32_t g_heartbeat_sec = 5;
 #define MQTT_B64_MAX  1024
 #define MQTT_RAW_MAX  800
 #define MQTT_CMD_MAX  2048
-#define MQTT_BODY_MAX 4096
+#define MQTT_BODY_MAX 2048
 static char*    g_img_b64 = NULL;
 static uint8_t* g_img_raw = NULL;
 static char*    s_cmd_buf = NULL;
@@ -65,11 +65,14 @@ static void pub_raw(const char* topic, const char* payload) {
 static void mqtt_connect_packet() {
     String cid = String("inkgw-") + MQTT_GW_ID;
     size_t clen = cid.length(), ulen = strlen(MQTT_USER), plen = strlen(MQTT_PASS);
-    size_t payloadLen = 2 + clen + 2 + ulen + 2 + plen;
-    uint8_t variable[16];
+    uint8_t variable[128];
     size_t vlen = 0;
+    if (10 + clen + ulen + plen > sizeof(variable)) {
+        Serial.println("[MQTT] connect packet too large");
+        return;
+    }
     variable[vlen++] = 0x00; variable[vlen++] = 0x04; // MQTT 3.1.1
-    variable[vlen++] = 0x02; // CONNECT flags: clean session + user/pass
+    variable[vlen++] = 0xC2; // CONNECT flags: user(0x80) + pass(0x40) + clean session(0x02)
     variable[vlen++] = 0x00; variable[vlen++] = 0x3C; // keepalive 60s
     variable[vlen++] = (clen >> 8) & 0xFF; variable[vlen++] = clen & 0xFF;
     memcpy(variable + vlen, cid.c_str(), clen); vlen += clen;
@@ -253,6 +256,11 @@ static void mqtt_task(void* arg) {
     while (1) {
         if (!wifi_is_ready()) { delay(1000); continue; }
         if (!mqttConnected || !mqttTcp.connected()) {
+            if (mqttConnected) {
+                LOG_E("MQTT connection lost, reconnecting\r\n");
+                mqttConnected = false;
+                delay(500);
+            }
             mqttTcp.stop();
             if (mqttTcp.connect(MQTT_HOST, MQTT_PORT)) {
                 mqtt_connect_packet();
@@ -263,7 +271,7 @@ static void mqtt_task(void* arg) {
                 mqtt_subscribe_packet();
                 mqtt_publish_status();
                 lastHb = lastPing = millis();
-                LOG_I("MQTT connected to %s:%d as %s\r\n", MQTT_HOST, MQTT_PORT, MQTT_GW_ID);
+                LOG_I("MQTT connected to %s:%d as %s (heap %u)\r\n", MQTT_HOST, MQTT_PORT, MQTT_GW_ID, (unsigned)ESP.getFreeHeap());
             } else {
                 mqttConnected = false;
                 LOG_E("MQTT connect failed, retry\r\n");

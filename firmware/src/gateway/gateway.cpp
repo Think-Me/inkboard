@@ -22,6 +22,7 @@ void gateway_start() {
     ink_protocol_init();
     ble_central_init();
     mqtt_client_start();
+    Serial.printf("[GW] free heap after start: %u\n", (unsigned)ESP.getFreeHeap());
 }
 
 void gateway_pump() {
@@ -48,7 +49,7 @@ extern "C" int ntp_sync_and_init(void) {
 // Heartbeat interval persistence (NVS instead of BL618 MTD partition).
 int hb_cfg_load(uint32_t* sec) {
     Preferences p;
-    p.begin("inkgw", true);
+    p.begin("inkgw", false);  // create if missing (avoids NVS NOT_FOUND error log)
     uint32_t v = p.getUInt("hb", 0);
     p.end();
     if (v < 2 || v > 55) return -1;
