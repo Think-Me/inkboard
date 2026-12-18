@@ -1704,7 +1704,7 @@ void loop() {
         }
     }
 
-    if (WiFi.status() == WL_CONNECTED && !gatewayModeActive()) {
+    if (WiFi.status() == WL_CONNECTED && (!gatewayModeActive() || ESP.getFreeHeap() >= 80000)) {
         postHeartbeat();
     }
 
@@ -2038,23 +2038,7 @@ static void handleLiveMode() {
     if (ctx.temporaryOnlineUntil != 0 && alwaysActive) {
         clearTemporaryOnlineWindow();
     }
-    if (gatewayModeActive()) {
-        // Gateway mode: stay awake and keep WiFi alive, but skip all HTTPS polling —
-        // TLS needs more heap than is left while BLE + MQTT are running.
-        if (WiFi.status() != WL_CONNECTED) {
-            if (now - ctx.lastLiveWiFiRetryAt >= (unsigned long)LIVE_WIFI_RETRY_MS) {
-                ctx.lastLiveWiFiRetryAt = now;
-                ledFeedback("connecting");
-                if (connectWiFi()) {
-                    Serial.println("[LIVE] WiFi connected (gateway mode)");
-                } else {
-                    Serial.println("[LIVE] WiFi reconnect failed");
-                }
-            }
-        }
-        return;
-    }
-    if (temporaryOnlineExpired(now) && !focusListening && !alwaysActive) {
+    if (temporaryOnlineExpired(now) && !focusListening && !alwaysActive && !gatewayModeActive()) {
         ctx.liveMode = false;
         clearTemporaryOnlineWindow();
         if (WiFi.status() == WL_CONNECTED) {
@@ -2079,6 +2063,12 @@ static void handleLiveMode() {
                 Serial.println("[LIVE] WiFi reconnect failed");
             }
         }
+        return;
+    }
+
+    // Gateway mode only has ~100KB heap (BLE+MQTT); TLS needs a chunk of it.
+    // Skip the server poll while a tag buffer is allocated / heap is tight.
+    if (gatewayModeActive() && ESP.getFreeHeap() < 80000) {
         return;
     }
 
