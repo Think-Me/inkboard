@@ -734,6 +734,10 @@ static bool fetchFrame(bool nextMode, bool *isFallback, String *renderedModeIdOu
             g_lastModeId = http.header("X-Mode-Id");
             g_lastEtag = http.header("ETag");
         }
+        if (code >= 200 && code < 300) {
+            Serial.printf("[RENDER] mode=%s etag=%s len=%d\n",
+                          http.header("X-Mode-Id").c_str(), http.header("ETag").c_str(), http.getSize());
+        }
         if (renderedModeIdOut && ((code >= 200 && code < 300) || code == 304)) {
             *renderedModeIdOut = http.header("X-Mode-Id");
         }

@@ -84,15 +84,18 @@ uint32_t colorRawChecksum() {
     if (!fsReady) return 0;
     File f = LittleFS.open(COLOR_RAW_FILE, "r");
     if (!f) return 0;
-    uint32_t sum = 0;
+    uint32_t hash = 2166136261u;  // FNV-1a (the old plain byte-sum collided too easily)
     uint8_t buf[512];
     while (f.available()) {
         int n = f.read(buf, sizeof(buf));
         if (n <= 0) break;
-        for (int i = 0; i < n; i++) sum += buf[i];
+        for (int i = 0; i < n; i++) {
+            hash ^= buf[i];
+            hash *= 16777619u;
+        }
     }
     f.close();
-    return sum;
+    return hash;
 }
 
 void colorCacheClear() {
