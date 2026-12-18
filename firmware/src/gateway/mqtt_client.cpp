@@ -230,35 +230,42 @@ static int mqtt_read_byte(uint32_t timeout_ms) {
     return -1;
 }
 
+static void mqtt_abort_stream(const char *why) {
+    LOG_E("mqtt %s — closing socket to resync\r\n", why);
+    mqttTcp.stop();
+    mqttConnected = false;
+}
+
 static void pump_incoming() {
     if (!s_body) return;
     while (mqttTcp.connected()) {
         if (mqttTcp.available() < 1) return;  // wait for the next packet start
-        int first = mqtt_read_byte(1000);
-        if (first < 0) return;
+        int first = mqtt_read_byte(3000);
+        if (first < 0) { mqtt_abort_stream("header timeout"); return; }
         uint8_t type = (uint8_t)first & 0xF0;
 
         uint32_t rem = 0, mult = 1;
         bool ok = false;
         for (int i = 0; i < 4; i++) {
-            int db = mqtt_read_byte(1000);
-            if (db < 0) { LOG_E("mqtt header timeout\r\n"); return; }
+            int db = mqtt_read_byte(3000);
+            if (db < 0) { mqtt_abort_stream("length timeout"); return; }
             rem += (uint32_t)(db & 0x7F) * mult;
             mult *= 128;
             if (!(db & 0x80)) { ok = true; break; }
         }
-        if (!ok) return;
+        if (!ok) { mqtt_abort_stream("bad length"); return; }
         if (rem > MQTT_BODY_MAX) {  // unexpected; drain safely
             for (uint32_t i = 0; i < rem; i++) {
-                if (mqtt_read_byte(1000) < 0) return;
+                if (mqtt_read_byte(3000) < 0) { mqtt_abort_stream("drain timeout"); return; }
             }
             continue;
         }
         uint32_t got = 0;
         while (got < rem) {
-            int b = mqtt_read_byte(1000);
+            int b = mqtt_read_byte(3000);
             if (b < 0) {
                 LOG_E("mqtt body timeout got %u/%u\r\n", (unsigned)got, (unsigned)rem);
+                mqtt_abort_stream("body incomplete");
                 return;
             }
             s_body[got++] = (uint8_t)b;

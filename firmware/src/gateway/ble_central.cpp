@@ -25,7 +25,8 @@ static unsigned long lastScanStart = 0;
 // host context, where starting a GATT connect can deadlock) and processed by a
 // dedicated task.
 struct ConnectReq { int slot; NimBLEAddress addr; String name; };
-static ConnectReq g_connQ[INK_SLOT_MAX];
+#define CONN_Q_SIZE (INK_SLOT_MAX + 2)  // ring buffer: room for both tags at once
+static ConnectReq g_connQ[CONN_Q_SIZE];
 static volatile int g_connHead = 0, g_connTail = 0;
 static SemaphoreHandle_t g_connSem = NULL;
 
@@ -71,8 +72,12 @@ class ScanCB : public NimBLEAdvertisedDeviceCallbacks {
         LOG_I("inktag found slot=%d: %s %s, queuing connect\r\n", slot, mac.c_str(), name.c_str());
         NimBLEDevice::getScan()->stop();  // must stop before connecting
 
-        int next = (g_connHead + 1) % INK_SLOT_MAX;
-        if (next == g_connTail) { connecting[slot] = false; return; } // queue full
+        int next = (g_connHead + 1) % CONN_Q_SIZE;
+        if (next == g_connTail) {
+            connecting[slot] = false;
+            scannedMac[slot] = "";  // allow rediscovery instead of blocking this MAC forever
+            return;
+        }
         g_connQ[g_connHead].slot = slot;
         g_connQ[g_connHead].addr = dev->getAddress();
         g_connQ[g_connHead].name = name;
@@ -88,7 +93,7 @@ static void connectTask(void* arg) {
         if (xSemaphoreTake(g_connSem, portMAX_DELAY) != pdTRUE) continue;
         while (g_connTail != g_connHead) {
             ConnectReq req = g_connQ[g_connTail];
-            g_connTail = (g_connTail + 1) % INK_SLOT_MAX;
+            g_connTail = (g_connTail + 1) % CONN_Q_SIZE;
             int slot = req.slot;
             NimBLEClient* client = NimBLEDevice::createClient(req.addr);
             clients[slot] = client;
@@ -108,9 +113,14 @@ static void connectTask(void* arg) {
                     connecting[slot] = false;
                     LOG_I("connected slot=%d, starting protocol\r\n", slot);
                     ink_protocol_start((uint8_t)slot);
-                    continue;
+                    if (g_slots[slot].ready) continue;
+                    // Handshake failed (e.g. HELLO timeout): drop the link so the slot
+                    // can be rediscovered and retried instead of staying stuck.
+                    LOG_E("protocol start failed slot=%d, dropping link\r\n", slot);
+                    cmdChars[slot] = nullptr;
+                } else {
+                    LOG_E("service/cmd not found slot=%d\r\n", slot);
                 }
-                LOG_E("service/cmd not found slot=%d\r\n", slot);
             } else {
                 LOG_E("connect failed slot=%d\r\n", slot);
             }
@@ -127,10 +137,12 @@ static void startScan() {
     if (!bleInited) return;
     NimBLEScan* scan = NimBLEDevice::getScan();
     scan->setAdvertisedDeviceCallbacks(&scanCb, false);
+    scan->setDuplicateFilter(false);
     scan->setActiveScan(true);
     scan->setInterval(100);
     scan->setWindow(50);
-    scan->start(SCAN_MS / 1000, false);
+    // 3-arg overload is non-blocking (the 2-arg one waits for the scan to finish).
+    scan->start(SCAN_MS / 1000, nullptr, false);
     lastScanStart = millis();
 }
 

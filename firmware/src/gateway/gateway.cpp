@@ -19,6 +19,7 @@ void gateway_start() {
     if (gwRunning) return;
     gwRunning = true;
     LOG_I("gateway start\r\n");
+    WiFi.setSleep(false);  // BLE + WiFi coexist: no modem sleep, lower latency/reconnects
     Serial.printf("[GW] free heap before start: %u\n", (unsigned)ESP.getFreeHeap());
     ink_protocol_init();
     // Start MQTT (small allocs + task) before NimBLE grabs a large heap chunk.
