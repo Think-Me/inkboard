@@ -4,7 +4,7 @@
 // font, battery, unbinding). Only the current user's screens.
 import type { Context, Hono } from "hono";
 import { html, raw } from "hono/html";
-import { type Db, type Device, listDevices, getOwnDevice, unbindDevice, approveDevice, telemetry } from "../db.js";
+import { type Db, type Device, listDevices, getOwnDevice, unbindDevice, deleteDevice, approveDevice, telemetry } from "../db.js";
 import { SCREENS } from "../frames.js";
 import { getSettings, sanitizeSettings, saveSettings, activeItems, pinUntil, pickMode, type DeviceSettings, type PlaylistItem } from "../data/devices.js";
 import { listMessages, messagesFor } from "../data/messages.js";
@@ -214,7 +214,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
       body: html`<p class="small" style="margin:0 0 6px"><a href="/" class="muted" style="text-decoration:none">← 概览</a></p>
       <div class="head"><div><h1>${name}</h1><p class="sub"><code class="mac">${d.mac}</code> · ${d.width ? screenLabel(d) : "未知屏幕"} · ${d.gateway_id ? html`${tagTiming(d, t, nw)} · 最近心跳 ${ago(d.last_seen, t)}` : html`上次刷新 ${ago(d.last_seen, t)}${nw ? html`，下次约 ${hm(nw)}` : ""}`}</p></div>
         <div class="row">${status(d, s, t)}
-          ${isOffline(d, s, t) && !d.gateway_id ? html`<form method="post" action="/admin/devices/${d.mac}/delete" onsubmit="return confirm('删除这块离线的屏幕？删除后会从列表移除；如果它重新联网，会显示新的配对码等待重新绑定。')"><button>删除屏幕</button></form>` : ""}
+          ${isOffline(d, s, t) ? html`<form method="post" action="/admin/devices/${d.mac}/delete" onsubmit="return confirm('${d.gateway_id ? "删除这块离线价签？它的配置会清除；如果以后重新连上网关，会作为新价签重新出现。" : "删除这块离线的屏幕？删除后会从列表移除；如果它重新联网，会显示新的配对码等待重新绑定。"}')"><button>${d.gateway_id ? "删除价签" : "删除屏幕"}</button></form>` : ""}
         </div></div>
       ${tabs}${body.html}`,
       script: body.script,
@@ -304,7 +304,24 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
   // unbind: the device forgets its owner, settings and content, and shows a fresh pairing code
   app.post("/admin/devices/:mac/delete", (c) => {
     const d = own(c);
-    if (d) unbindDevice(db, d.mac);
+    if (!d) return c.redirect("/");
+    if (d.gateway_id) {
+      // BLE tag: drop the logical device + its cached frame, and remove it from the
+      // gateway's stored tag list so the gateway page doesn't keep a dead link.
+      const raw = d.mac.split(":").slice(2).join(":");
+      db.prepare("DELETE FROM tag_frame WHERE mac = ?").run(d.mac);
+      deleteDevice(db, d.mac);
+      const gw = db.prepare("SELECT devices FROM gateway WHERE id = ?").get(d.gateway_id) as { devices: string } | undefined;
+      if (gw) {
+        try {
+          const list = JSON.parse(gw.devices) as { mac?: string }[];
+          const kept = list.filter((t) => String(t.mac ?? "").toUpperCase() !== raw.toUpperCase());
+          if (kept.length !== list.length) db.prepare("UPDATE gateway SET devices = ? WHERE id = ?").run(JSON.stringify(kept), d.gateway_id);
+        } catch { /* keep the old JSON if it is malformed */ }
+      }
+      return c.redirect(withFlash("/", "已删除价签"));
+    }
+    unbindDevice(db, d.mac);
     return c.redirect(withFlash("/", "已解绑"));
   });
 }
