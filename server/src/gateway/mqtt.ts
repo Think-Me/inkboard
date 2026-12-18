@@ -2,6 +2,7 @@
 // gw/+/resp, publish commands to gw/{id}/cmd, and stream images in img_b/img_c/img_e chunks.
 // Enabled only when MQTT_BROKER is set (the inkboard-only install needs no broker).
 import mqtt from "mqtt";
+import { panelPresence, type PanelSend } from "./panel75.js";
 import type { Db } from "../db.js";
 import { upsertGateway, upsertTagDevice, tagWithSize, setHeartbeatSec } from "./db.js";
 import { type TagDevice } from "./types.js";
@@ -25,13 +26,14 @@ export function startGatewayMqtt(db: Db): void {
     console.log(`[gateway] MQTT connected ${broker}`);
   });
 
-  client.on("message", (topic, payload) => {
+  client.on("message", (topic, payload, packet) => {
     const parts = topic.split("/");
-    if (parts.length < 3) return;
+    if (parts.length !== 3) return;
     const gwId = parts[1], kind = parts[2];
     if (kind === "status") {
       try {
-        const s = JSON.parse(payload.toString()) as { gw?: string; content?: string; devices?: TagDevice[]; hb?: number };
+        const s = JSON.parse(payload.toString()) as { gw?: string; content?: string; devices?: TagDevice[]; hb?: number; p75?: string };
+        if (!packet.retain && s.p75) panelPresence(db, gwId, s.p75);
         const tags = (s.devices ?? []).map(tag => tagWithSize(db, gwId, tag));
         upsertGateway(db, gwId, s.content ?? "", tags);
         if (typeof s.hb === "number" && s.hb >= 2 && s.hb <= 55) setHeartbeatSec(db, gwId, s.hb);
@@ -40,10 +42,17 @@ export function startGatewayMqtt(db: Db): void {
         console.warn(`[gateway] status parse fail ${gwId}: ${e instanceof Error ? e.message : e}`);
       }
     } else if (kind === "resp") {
-      let msg: { gw?: string; cmd?: string; ok?: boolean } = {};
+      let msg: { gw?: string; cmd?: string; ok?: boolean; id?: string; i?: number; proof?: string } = {};
       try { msg = JSON.parse(payload.toString()); } catch { /* not JSON */ }
       const cmd = String(msg.cmd ?? "");
-      const gw = String(msg.gw ?? gwId);
+      if (packet.retain || (msg.gw && msg.gw !== gwId)) return;
+      if (cmd === "lcd") {
+        const ack = panelAcks.get(gwId);
+        if (ack && ack.id === msg.id && ack.i === msg.i && (msg.ok === false || msg.proof === ack.proof))
+          ack.finish(msg.ok === true);
+        return;
+      }
+      const gw = gwId;
       const w = waiters.find((x) => x.gwId === gw && x.cmd === cmd);
       if (w) w.finish(msg.ok === true);
       // image chunk acks are frequent: only log non-image / failures
@@ -86,9 +95,13 @@ export function buildImageCommands(dev: string, data: Uint8Array, contentType: s
 
 /** Streams a 2bpp image to a gateway (a target `dev`, empty = the gateway's default). */
 export async function publishImage(gwId: string, dev: string, data: Uint8Array, contentType: string): Promise<boolean> {
-  // The gateway owns a single image assembly buffer. Never interleave two streams.
+  return enqueue(gwId, () => stream(gwId, dev, data, contentType));
+}
+
+// One wire queue per gateway for both BLE and the local SPI panel.
+async function enqueue(gwId: string, work: () => Promise<boolean>) {
   const prev = queues.get(gwId) ?? Promise.resolve(true);
-  const next = prev.catch(() => false).then(() => stream(gwId, dev, data, contentType));
+  const next = prev.catch(() => false).then(work);
   queues.set(gwId, next);
   try { return await next; }
   finally { if (queues.get(gwId) === next) queues.delete(gwId); }
@@ -170,3 +183,24 @@ async function stream(gwId: string, dev: string, data: Uint8Array, contentType: 
   }
   return false;
 }
+
+interface PanelAck { id: string; i: number; proof: string; finish: (ok: boolean) => void }
+const panelAcks = new Map<string, PanelAck>();
+
+export const publishPanel: PanelSend = (gw, packets, valid) => enqueue(gw, async () => {
+  for (const { command, proof } of packets) {
+    if (!valid()) return false;
+    const ok = await new Promise<boolean>(resolve => {
+      const finish = (result: boolean) => {
+        clearTimeout(timer);
+        panelAcks.delete(gw);
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish(false), 6000);
+      panelAcks.set(gw, { id: command.id, i: command.i, proof, finish });
+      if (!publishCommand(gw, command)) finish(false);
+    });
+    if (!ok) return false;
+  }
+  return true;
+});

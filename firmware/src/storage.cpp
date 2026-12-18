@@ -262,6 +262,10 @@ bool deleteWiFiBySSID(const String &ssid) {
 // ── Save server URL ─────────────────────────────────────────
 
 void saveServerUrl(const String &url) {
+#if defined(INK_GATEWAY)
+    // Re-register with the new server before MQTT starts on the next boot.
+    if (url != cfgServer && cfgDeviceToken.length()) clearDeviceToken();
+#endif
     prefs.begin("inksight", false);
     prefs.putInt("cfg_version", CONFIG_VERSION);
     prefs.putString("server", url);

@@ -3,7 +3,8 @@ import type { Db, Device } from "../db.js";
 import { getSettings } from "../data/devices.js";
 import type { Schedule } from "../schedule.js";
 import { runAs } from "../scope.js";
-import { gatewayOnline, publishImage } from "./mqtt.js";
+import { tickPanels } from "./panel75.js";
+import { gatewayOnline, publishImage, publishPanel } from "./mqtt.js";
 import { pushTagFrame } from "./push.js";
 
 /** Use local time for day/night windows, elapsed minutes for the interval.
@@ -67,9 +68,12 @@ export function tagScheduler(db: Db, send = publishImage) {
 export function startTagScheduler(db: Db): void {
   if (!process.env.MQTT_BROKER) return;
   const tick = tagScheduler(db);
+  let count = 0;
   const timer = setInterval(() => {
     if (db.isOpen === false) return clearInterval(timer);
-    if (gatewayOnline()) void tick().catch(err => console.warn("[gateway] schedule", err));
-  }, 10_000);
+    if (!gatewayOnline()) return;
+    void tickPanels(db, publishPanel, (d, now) => nextTagSend(d, getSettings(db,d).schedule, now)).catch(err => console.warn("[panel75] schedule", err));
+    if (++count % 10 === 0) void tick().catch(err => console.warn("[gateway] schedule", err));
+  }, 1000);
   timer.unref();
 }

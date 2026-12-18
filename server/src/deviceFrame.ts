@@ -28,9 +28,9 @@ export function panelById(id: string): Panel | undefined {
 
 interface Picked { mode: string; pinned: boolean; settings: DeviceSettings }
 
-async function pick(db: Db, device: Device, now: Date, advance: boolean): Promise<Picked & { extra: Partial<ScreenContext> }> {
+async function pick(db: Db, device: Device, now: Date, advance: boolean, commit?: (write: () => void) => void): Promise<Picked & { extra: Partial<ScreenContext> }> {
   const settings = getSettings(db, device);
-  const p = pickMode(db, device, now, advance);
+  const p = pickMode(db, device, now, advance, commit);
   const mode = SCREENS[p.mode] ? p.mode : DEFAULT_MODE;
   return { mode, pinned: p.pinned, settings, extra: await prepareScreen(db, mode, now, advance ? { advance: "1" } : undefined) };
 }
@@ -40,7 +40,7 @@ async function pick(db: Db, device: Device, now: Date, advance: boolean): Promis
  * request (moves the rotation on). A device nobody has paired yet gets the pairing screen.
  */
 export async function frameFor(db: Db, device: Device, panel: Panel, now: Date,
-                               o: { advance: boolean; prefer2bpp: boolean; ctx?: Partial<ScreenContext> }): Promise<Picked & { frame: Frame }> {
+                               o: { advance: boolean; prefer2bpp: boolean; ctx?: Partial<ScreenContext>; commit?: (write: () => void) => void }): Promise<Picked & { frame: Frame }> {
   const owner = deviceOwner(db, device.mac);
   const ctx = { ...o.ctx, ip: device.ip ?? undefined, wifiName: device.ssid ?? undefined, serverDomain: device.server ?? undefined };
   if (owner === undefined) {
@@ -50,7 +50,7 @@ export async function frameFor(db: Db, device: Device, panel: Panel, now: Date,
   return runAs(owner, async () => {
     now = withTestDate(now, () => getSetting(db, "test_date", "")); // the owner's test date
     const d = getDevice(db, device.mac)!;
-    const p = await pick(db, d, now, o.advance);
+    const p = await pick(db, d, now, o.advance, o.commit);
     const frame = buildFrame(panel, { ...p.extra, ...ctx, now, font: p.settings.font }, o.prefer2bpp, p.mode, p.settings.orientation);
     return { ...p, frame };
   }, device.mac); // the device's own content where it has some

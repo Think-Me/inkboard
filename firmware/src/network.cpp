@@ -167,6 +167,11 @@ bool connectWiFi() {
             }
         }
     }
+#if defined(INK_GATEWAY)
+    // Provision the device token and claim code before BLE starts. Subsequent
+    // connections use MQTT for telemetry, not a second TLS connection.
+    if (cfgGatewayMode) return true;
+#endif
     postHeartbeat(true);
     return true;
 }

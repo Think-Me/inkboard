@@ -32,6 +32,7 @@
 #include "ota_webui.h"
 #if defined(INK_GATEWAY)
 #include "gateway/gateway.h"
+#include "gateway/panel75.h"
 #endif
 
 #if !VOICE_ONLY_BUILD
@@ -1274,6 +1275,22 @@ void setup() {
         return;
     }
 
+#if defined(OTA_WEBUI)
+    startOtaWebUI();
+#endif
+#if defined(INK_GATEWAY)
+    if (cfgGatewayMode) {
+        // No HTTP frame, configuration, pending-action or heartbeat requests
+        // after provisioning. The local display shares the gateway connection.
+        resetRetryCount();
+        ctx.liveMode = true;
+        ctx.state = DeviceState::DISPLAYING;
+        ctx.setupDoneAt = millis();
+        ctx.lastClockTick = millis();
+        Serial.println("[GW] MQTT panel mode, skipping HTTP display loop");
+        return;
+    }
+#endif
     if (!refreshActivityFlags()) {
         focusListening = false;
         alwaysActive = false;
@@ -1283,19 +1300,6 @@ void setup() {
         enterPortalMode();
         return;
     }
-
-#if defined(OTA_WEBUI)
-    // STA-mode firmware upload on :8080 (always up in gateway mode / USB power).
-    startOtaWebUI();
-#endif
-
-#if defined(INK_GATEWAY)
-    if (cfgGatewayMode) {
-        // Started from loop() after the first display refresh so the HTTPS frame
-        // fetch doesn't compete with the BLE + MQTT stacks for heap.
-        Serial.println("[GW] Gateway mode enabled (USB power recommended)");
-    }
-#endif
 
 #if defined(OTA_WEBUI)
     if (ctx.wakeupReason == WakeupReason::BUTTON && cfgBtnNoRefresh) {
@@ -1413,17 +1417,6 @@ void setup() {
         extendTemporaryOnlineWindow("button wakeup");
         postRuntimeMode("active");
     }
-#if defined(INK_GATEWAY)
-    else if (cfgGatewayMode) {
-        // Gateway mode: keep WiFi up and stay awake (USB powered); BLE/MQTT start in loop().
-        // No HTTPS polling in gateway mode — TLS needs more heap than BLE+MQTT leave.
-        ctx.liveMode = true;
-        clearTemporaryOnlineWindow();
-        ctx.lastLivePollAt = 0;
-        ctx.lastLiveWiFiRetryAt = 0;
-        Serial.println("[GW] Gateway mode: keeping WiFi + device awake");
-    }
-#endif
     else {
         clearTemporaryOnlineWindow();
         postRuntimeMode("interval");
@@ -1466,22 +1459,6 @@ void loop() {
 #if defined(OTA_WEBUI)
     handleOtaWebUI();  // :8080 STA firmware upload — poll every loop
 #endif
-#if defined(INK_GATEWAY)
-    static bool gatewayStarted = false;
-    if (cfgGatewayMode && !gatewayStarted) {
-        gatewayStarted = true;
-        if (!ctx.liveMode) {
-            // failure path returned early from setup() (e.g. WiFi was turned off):
-            // keep WiFi connected and let handleLiveMode() reconnect it.
-            ctx.liveMode = true;
-            clearTemporaryOnlineWindow();
-            ctx.lastLivePollAt = 0;
-            ctx.lastLiveWiFiRetryAt = 0;
-        }
-        gateway_start();
-    }
-    gateway_pump();    // BLE duty-cycle scan + reconnect cleanup
-#endif
     if (ctx.state == DeviceState::PORTAL) {
         handlePortalClients();
         checkPortalTimeout();
@@ -1502,6 +1479,29 @@ void loop() {
 
     checkConfigButton();
     checkAiChatButton();
+
+#if defined(INK_GATEWAY)
+    if (cfgGatewayMode && ctx.state != DeviceState::PORTAL) {
+        static bool started = false;
+        if (!started) {
+            started = true;
+            panel75Init(!(ctx.wakeupReason == WakeupReason::BUTTON && cfgBtnNoRefresh));
+            gateway_start();
+        }
+        gateway_pump();
+        if (WiFi.status() != WL_CONNECTED && millis() - ctx.lastLiveWiFiRetryAt >= LIVE_WIFI_RETRY_MS) {
+            ctx.lastLiveWiFiRetryAt = millis();
+            WiFi.reconnect();
+        }
+        if (ctx.wantRefresh) {
+            ctx.wantRefresh = false;
+            panel75Request();
+        }
+        panel75Display();
+        delay(10);
+        return;
+    }
+#endif
 
 #if VOCAB_REVIEW_BUILD
     if (ctx.wantEnterVocabReview || ctx.wantVocabFlip || ctx.wantVocabNextRating || ctx.wantVocabSubmitRating || ctx.wantVocabExit) {
@@ -1707,7 +1707,7 @@ void loop() {
         }
     }
 
-    if (WiFi.status() == WL_CONNECTED && (!gatewayModeActive() || ESP.getFreeHeap() >= 80000)) {
+    if (WiFi.status() == WL_CONNECTED && !gatewayModeActive()) {
         postHeartbeat();
     }
 
@@ -2035,7 +2035,7 @@ static bool gatewayModeActive() {
 }
 
 static void handleLiveMode() {
-    if (!ctx.liveMode) return;
+    if (!ctx.liveMode || gatewayModeActive()) return;
 
     unsigned long now = millis();
     if (ctx.temporaryOnlineUntil != 0 && alwaysActive) {
@@ -2066,12 +2066,6 @@ static void handleLiveMode() {
                 Serial.println("[LIVE] WiFi reconnect failed");
             }
         }
-        return;
-    }
-
-    // Gateway mode only has ~100KB heap (BLE+MQTT); TLS needs a chunk of it.
-    // Skip the server poll while a tag buffer is allocated / heap is tight.
-    if (gatewayModeActive() && ESP.getFreeHeap() < 80000) {
         return;
     }
 
@@ -2710,6 +2704,12 @@ static void checkConfigButton() {
                     ctx.wantLeavePortal = true;
                 } else {
 #if defined(OTA_WEBUI)
+#if defined(INK_GATEWAY)
+                    if (cfgGatewayMode) {
+                        ctx.wantRefresh = true;
+                        return;
+                    }
+#endif
                     Serial.println("[BTN] Short press while awake -> keep web UI up");
                     extendTemporaryOnlineWindow("button short press");
 #else

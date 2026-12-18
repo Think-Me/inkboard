@@ -10,6 +10,8 @@
 #include <stdlib.h>
 
 #include "mqtt_client.h"
+#include "panel75.h"
+#include <mbedtls/base64.h>
 #include "ble_central.h"
 #include "ink_protocol.h"
 #include "render.h"
@@ -36,7 +38,7 @@ extern int wifi_is_ready(void);
 // ---------------- MQTT packet helpers ----------------
 static void mqtt_send(const uint8_t* data, size_t len) {
     mqttTcp.write(data, len);
-    mqttTcp.flush();
+    // WiFiClient::flush() discards incoming data, including a queued command.
 }
 static uint16_t mqtt_encode_len(uint8_t* buf, size_t len) {
     uint16_t n = 0;
@@ -148,6 +150,22 @@ static void handle_command(const char* msg, int len) {
     memcpy(buf, msg, len); buf[len] = '\0';
     if (json_str(buf, "cmd", cmd, sizeof(cmd)) != 0) { LOG_E("bad cmd json\r\n"); return; }
     json_str(buf, "dev", dev, sizeof(dev));
+    // A local panel packet must never fall through to the BLE slot-0 default.
+    if (strcmp(cmd, "lcd") == 0) {
+        char id[26], proof[65] = {};
+        int index = -1;
+        if (json_str(buf, "id", id, sizeof(id)) || strlen(id) != 24 ||
+            strspn(id, "0123456789abcdef") != 24 || json_int(buf, "i", &index)) return;
+        size_t n = 0;
+        bool ok = json_str(buf, "data", g_img_b64, MQTT_B64_MAX) == 0 &&
+            mbedtls_base64_decode(g_img_raw, MQTT_RAW_MAX, &n, (const uint8_t *)g_img_b64, strlen(g_img_b64)) == 0 &&
+            panel75Receive(id, index, g_img_raw, n, (uint8_t *)g_img_b64, proof);
+        char reply[192];
+        snprintf(reply, sizeof(reply), "{\"cmd\":\"lcd\",\"id\":\"%s\",\"i\":%d,\"ok\":%s,\"proof\":\"%s\"}",
+                 id, index, ok ? "true" : "false", ok ? proof : "");
+        pub_raw(MQTT_TOPIC_RESP, reply);
+        return;
+    }
     int s = ble_slot_by_dev(dev[0] ? dev : NULL);
     slot = (uint8_t)(s < 0 ? 0 : s);
 
@@ -213,7 +231,13 @@ void mqtt_publish_status(void) {
         if (c->rssi != 0) pos += snprintf(json + pos, sizeof(json) - pos, ",\"rssi\":%d", (int)c->rssi);
         pos += snprintf(json + pos, sizeof(json) - pos, "}"); first = 0;
     }
-    pos += snprintf(json + pos, sizeof(json) - pos, "]}");
+    char presence[181];
+    if (panel75Presence(presence, sizeof(presence))) {
+        pos += snprintf(json + pos, sizeof(json) - pos, "],\"p75\":\"%s\"}", presence);
+    } else {
+        pos += snprintf(json + pos, sizeof(json) - pos, "]}");
+    }
+    if (pos >= (int)sizeof(json)) return;
     pub_raw(MQTT_TOPIC_STATUS, json);
 }
 void mqtt_publish_resp(const char* cmd, int ok) {
@@ -233,7 +257,7 @@ static void on_publish(uint8_t* payload, size_t len) {
     size_t tl = (payload[0] << 8) | payload[1];
     if (2 + tl + 1 > len) return;
     const char* topic = (const char*)payload + 2;
-    if (memcmp(topic, MQTT_TOPIC_CMD, strlen(MQTT_TOPIC_CMD)) == 0) {
+    if (tl == strlen(MQTT_TOPIC_CMD) && memcmp(topic, MQTT_TOPIC_CMD, tl) == 0) {
         const char* body = (const char*)payload + 2 + tl;
         size_t pl = len - 2 - tl;
         if (pl >= 2 && body[0] == '{') { // only JSON commands
@@ -305,6 +329,7 @@ static void mqtt_task(void* arg) {
     if (hb_cfg_load(&hb) == 0 && hb >= 2 && hb <= 55) g_heartbeat_sec = hb;
     unsigned long lastHb = 0, lastPing = 0;
     while (1) {
+        panel75Poll();
         if (!wifi_is_ready()) { delay(1000); continue; }
         if (!mqttConnected || !mqttTcp.connected()) {
             if (mqttConnected) {
@@ -336,6 +361,7 @@ static void mqtt_task(void* arg) {
                     delay(3000);
                     continue;
                 }
+                mqttTcp.setNoDelay(true);
                 mqttConnected = true;
                 // SUBACK/PINGRESP/PUBLISH are parsed by pump_incoming().
                 mqtt_subscribe_packet();

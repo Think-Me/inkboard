@@ -1,5 +1,6 @@
 // Compatibility layer: the endpoints the current InkSight firmware calls, so devices
 // work against InkBoard without a firmware change. See docs/项目梳理与新后端设计.md §3.6.
+import { detachPanel } from "../gateway/panel75.js";
 import { Hono } from "hono";
 import { type Db, getDevice, registerDevice, touchDevice } from "../db.js";
 import { matchPanel } from "../panels.js";
@@ -91,6 +92,7 @@ export function compatRoutes(db: Db, opts: AppOptions): Hono {
       console.warn(`[device] render unauthorized mac=${mac} deviceExists=${!!d} tokenPresent=${!!c.req.header("X-Device-Token")}`);
       return c.json({ error: "unauthorized" }, 401);
     }
+    detachPanel(db, getDevice(db,mac)!.mac); // device switched back to HTTP delivery
     const w = int(q.w) ?? 400;
     const h = int(q.h) ?? 300;
     const colors = int(q.colors) ?? 2;

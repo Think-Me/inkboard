@@ -18,6 +18,7 @@ import { batteryLevel } from "../data/calendar.js";
 import { panelOf, canvasFor } from "../deviceFrame.js";
 import { nextTagSend } from "../gateway/scheduler.js";
 import { pushCalibration213, requestDisplay } from "../gateway/push.js";
+import { knownPanel, panelGateway, panelTiming } from "../gateway/panel75.js";
 import { packing213 } from "../gateway/wire.js";
 import { tagBatteryPercent, lastFrame } from "../gateway/db.js";
 import { renderTagFrame } from "../gateway/tagRender.js";
@@ -49,10 +50,10 @@ function nextWake(d: Device, s: DeviceSettings, now: Date): Date | undefined {
   return new Date(t.getTime() + sleepSeconds(t, s.schedule) * 1000);
 }
 
-function tagTiming(d: Device, now: Date, next?: Date) {
+function tagTiming(d: Device, now: Date, next?: Date, local = false) {
   const sent = d.tag_sent_at && new Date(d.tag_sent_at);
   const last = sent ? (sent.toDateString() === now.toDateString() ? hm(sent) : ago(d.tag_sent_at, now)) : "暂无记录";
-  const plan = !d.settings ? "保存播放设置后启用定时下发" : !next ? "定时已关闭"
+  const plan = !local && !d.settings ? "保存播放设置后启用定时下发" : !next ? "定时已关闭"
     : next <= now ? "等待下发" : "下次约 " + hm(next);
   return html`上次下发 ${last} · ${plan}`;
 }
@@ -61,7 +62,8 @@ const battery = (v: number | null) => (v === null || v === undefined ? "—" : `
 const signal = (rssi: number | null) =>
   rssi === null || rssi === undefined ? "—" : rssi >= -55 ? "很好" : rssi >= -67 ? "良好" : rssi >= -75 ? "一般" : "较弱";
 
-function isOffline(d: Device, s: DeviceSettings, now: Date): boolean {
+function isOffline(db: Db, d: Device, s: DeviceSettings, now: Date): boolean {
+  if (knownPanel(db,d.mac)) return !panelGateway(db,d.mac,+now);
   if (d.status === "pending") return false;
   if (d.gateway_id) {
     return d.last_seen === null || now.getTime() - new Date(d.last_seen).getTime() >= 60_000;
@@ -70,11 +72,10 @@ function isOffline(d: Device, s: DeviceSettings, now: Date): boolean {
   return !nw || now.getTime() - nw.getTime() > 20 * 60_000;
 }
 
-function status(d: Device, s: DeviceSettings, now: Date) {
+function status(db: Db, d: Device, s: DeviceSettings, now: Date) {
   if (d.status === "pending") return html`<span class="pill warn">待批准</span>`;
-  // BLE tag: "online" = the gateway reported it in the last minute.
-  if (d.gateway_id) {
-    return isOffline(d, s, now) ? html`<span class="pill">离线</span>` : html`<span class="pill ok">在线</span>`;
+  if (d.gateway_id || knownPanel(db,d.mac)) {
+    return isOffline(db, d, s, now) ? html`<span class="pill">离线</span>` : html`<span class="pill ok">在线</span>`;
   }
   const nw = nextWake(d, s, now);
   if (!nw) return html`<span class="pill">未连接</span>`;
@@ -130,13 +131,18 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     if (!d || !panel) return c.notFound();
     const scale = Math.min(3, Math.max(1, Number(c.req.query("scale") ?? (panel.width < 600 ? 2 : 1)) | 0));
     let canvas;
-    if (d.gateway_id) {
+    const cached = d.gateway_id || knownPanel(db,d.mac) ? lastFrame(db,d.mac) : undefined;
+    if (d.gateway_id || cached) {
       // echo the mode actually pushed to the tag (same as 正在播放), not its playlist
       const mode = d.last_mode ?? pickMode(db, d, now(), false).mode;
-      const cached = lastFrame(db, d.mac);
+
       if (cached && cached.frame.length === panel.width * panel.height / 4) {
         const sent = unpack2bpp(cached.frame, panel);
-        canvas = cached.portrait ? toNative(sent, "portrait-flip") : sent;
+        if (d.gateway_id) canvas = cached.portrait ? toNative(sent, "portrait-flip") : sent;
+        else {
+          const o = getSettings(db,d).orientation;
+          canvas = toNative(sent, o === "portrait" ? "portrait-flip" : o === "portrait-flip" ? "portrait" : o);
+        }
       } else {
         canvas = unpack2bpp(await renderTagFrame(db, d, panel, mode), panel);
       }
@@ -155,30 +161,31 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
       const s = getSettings(db, d);
       const panel = panelOf(d);
       const isTag = !!d.gateway_id;
+      const localGateway = knownPanel(db,d.mac);
       const moveBtn = (dir: "up" | "down", enabled: boolean) => enabled ? html`<form method="post" action="/admin/devices/${d.mac}/move" style="display:inline"><input type="hidden" name="dir" value="${dir}"><button class="link" title="${dir === "up" ? "上移" : "下移"}" style="padding:2px 4px">${icon(dir, 16)}</button></form>` : "";
       // a tag's raw id lives after the "tag:{gw}:" prefix of its synthetic MAC
       const tagRaw = isTag ? d.mac.split(":").slice(2).join(":") : "";
-      const nw = nextWake(d, s, t);
+      const nw = localGateway ? nextTagSend(panelTiming(db,d), s.schedule, t) : nextWake(d, s, t);
       // a tag echoes the mode last pushed to it (it cannot report what it shows);
       // a screen's is derived from its playlist / pin
-      const current = isTag
+      const current = isTag || localGateway
         ? (d.last_mode ? modeName(d.last_mode) : (s.pin ? `${modeName(s.pin.mode)}（临时）` : activeItems(s, t).map((i) => modeName(i.mode)).join(" · ")))
         : s.pin ? `${modeName(s.pin.mode)}（临时）` : activeItems(s, t).map((i) => modeName(i.mode)).join(" · ");
       return html`<section class="card">
         <div class="spread" style="align-items:flex-start"><div><h2 style="margin:0">${deviceName(db, d, s)}</h2>
           <code class="mac" title="MAC 地址">${isTag ? macTail(tagRaw) : d.mac}</code>
-          ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : ""}</div>
+          ${isTag ? html`<span class="pill" title="通过网关连接">网关 ${d.gateway_id}</span>` : localGateway ? html`<span class="pill">MQTT 主屏 · ${localGateway}</span>` : ""}</div>
           <div class="row" style="gap:4px">
             ${devices.length > 1 ? moveBtn("up", i > 0) : ""}
             ${devices.length > 1 ? moveBtn("down", i < devices.length - 1) : ""}
-            ${status(d, s, t)}
+            ${status(db, d, s, t)}
           </div></div>
         <p class="muted small" style="margin:8px 0 12px">正在播放：${current}</p>
-        ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + ((d.gateway_id ? d.tag_sent_at : d.last_seen) ?? ""))}" alt="当前画面"></a>` : ""}
+        ${panel ? html`<a href="/devices/${d.mac}" class="screen${tall(s)}" style="display:block"><img class="preview" loading="lazy" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + ((d.gateway_id || localGateway ? d.tag_sent_at : d.last_seen) ?? ""))}" alt="当前画面"></a>` : ""}
         <div class="stats"><div class="stat"><small>电量</small><b>${isTag ? (d.battery_v ? `${tagBatteryPercent(Math.round(d.battery_v * 1000))}%` : "—") : battery(d.battery_v)}</b></div>
           <div class="stat"><small>信号</small><b>${isTag ? (d.rssi ? signal(d.rssi) : "—") : signal(d.rssi)}</b></div>
-          <div class="stat"><small>${isTag ? "最近心跳" : "下次刷新"}</small><b>${isTag ? (d.last_seen ? ago(d.last_seen, t) : "—") : (nw ? hm(nw) : "—")}</b></div></div>
-        <div class="spread" style="margin-top:14px"><span class="muted small">${isTag ? tagTiming(d, t, nw) : html`上次刷新 ${ago(d.last_seen, t)}`}</span>
+          <div class="stat"><small>${isTag || localGateway ? "最近心跳" : "下次刷新"}</small><b>${isTag || localGateway ? (d.last_seen ? ago(d.last_seen, t) : "—") : (nw ? hm(nw) : "—")}</b></div></div>
+        <div class="spread" style="margin-top:14px"><span class="muted small">${isTag || localGateway ? tagTiming(d, t, nw, !!localGateway) : html`上次刷新 ${ago(d.last_seen, t)}`}</span>
           <span class="row">${d.status === "pending" ? html`<form method="post" action="/admin/devices/${d.mac}/approve"><button class="primary">批准接入</button></form>` : ""}
           <a class="btn" href="/devices/${d.mac}">播放</a><a class="btn primary" href="/devices/${d.mac}?tab=content">内容</a></span></div></section>`;
     });
@@ -207,7 +214,8 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     const t = now();
     const s = getSettings(db, d);
     const panel = panelOf(d);
-    const nw = nextWake(d, s, t);
+    const localGateway = knownPanel(db,d.mac);
+    const nw = localGateway ? nextTagSend(panelTiming(db,d), s.schedule, t) : nextWake(d, s, t);
     const tab = ["play", "content", "device"].includes(c.req.query("tab") ?? "") ? c.req.query("tab")! : "play";
     const name = deviceName(db, d, s);
     const base = `/devices/${d.mac}`;
@@ -218,9 +226,9 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     return c.html(page(c, {
       title: name, nav: "home",
       body: html`<p class="small" style="margin:0 0 6px"><a href="/" class="muted" style="text-decoration:none">← 概览</a></p>
-      <div class="head"><div><h1>${name}</h1><p class="sub"><code class="mac">${d.mac}</code> · ${d.width ? screenLabel(d) : "未知屏幕"} · ${d.gateway_id ? html`${tagTiming(d, t, nw)} · 最近心跳 ${ago(d.last_seen, t)}` : html`上次刷新 ${ago(d.last_seen, t)}${nw ? html`，下次约 ${hm(nw)}` : ""}`}</p></div>
-        <div class="row">${status(d, s, t)}
-          ${isOffline(d, s, t) ? html`<form method="post" action="/admin/devices/${d.mac}/delete" onsubmit="return confirm('${d.gateway_id ? "删除这块离线价签？它的配置会清除；如果以后重新连上网关，会作为新价签重新出现。" : "删除这块离线的屏幕？删除后会从列表移除；如果它重新联网，会显示新的配对码等待重新绑定。"}')"><button>${d.gateway_id ? "删除价签" : "删除屏幕"}</button></form>` : ""}
+      <div class="head"><div><h1>${name}</h1><p class="sub"><code class="mac">${d.mac}</code> · ${d.width ? screenLabel(d) : "未知屏幕"} · ${d.gateway_id || localGateway ? html`${localGateway ? "MQTT 主屏 · " : ""}${tagTiming(d, t, nw, !!localGateway)} · 最近心跳 ${ago(d.last_seen, t)}` : html`上次刷新 ${ago(d.last_seen, t)}${nw ? html`，下次约 ${hm(nw)}` : ""}`}</p></div>
+        <div class="row">${status(db, d, s, t)}
+          ${isOffline(db, d, s, t) ? html`<form method="post" action="/admin/devices/${d.mac}/delete" onsubmit="return confirm('${d.gateway_id ? "删除这块离线价签？它的配置会清除；如果以后重新连上网关，会作为新价签重新出现。" : "删除这块离线的屏幕？删除后会从列表移除；如果它重新联网，会显示新的配对码等待重新绑定。"}')"><button>${d.gateway_id ? "删除价签" : "删除屏幕"}</button></form>` : ""}
         </div></div>
       ${tabs}${body.html}`,
       script: body.script,
@@ -246,7 +254,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     }, cur));
     const also = arr("also").map((m) => getOwnDevice(db, m)).filter((x): x is Device => !!x && x.mac !== d.mac);
     for (const o of also) { const os = getSettings(db, o); saveSettings(db, o.mac, sanitizeSettings({ playlist, order, rotate, pin: os.pin }, os)); }
-    const tags = [d, ...also].filter(t => t.gateway_id);
+    const tags = [d, ...also].filter(t => t.gateway_id || knownPanel(db,t.mac));
     const results = await Promise.all(tags.map(t => requestDisplay(db, t)));
     return c.redirect(withFlash(`/devices/${d.mac}`, ["已保存", ...new Set(results)].join("，")));
   });
@@ -352,6 +360,7 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
 type Tab = { html: ReturnType<typeof html>; script?: string };
 
 function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
+  const localGateway = knownPanel(db,d.mac);
   const modeOpts = (sel: string) => opts(sel, modeList().map(([id, sc]) => [id, sc.name]));
   // one card per layout: number, layout, move/delete; the time window and days fold away under a summary
   const when = (i: PlaylistItem) => `${i.from || i.to ? `${i.from || "00:00"}–${i.to || "24:00"}` : "全天"} · ${DAYS.find(([k]) => k === (i.days ?? "all"))![1]}`;
@@ -367,8 +376,8 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
   const several = listDevices(db).length > 1;
   return {
     html: html`<div class="cols">
-      <section class="card"><h2>${d.gateway_id ? "最近下发画面" : "现在显示"}</h2>
-        ${hasPanel ? html`<div class="screen${tall(s)}"><img class="preview" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + ((d.gateway_id ? d.tag_sent_at : d.last_seen) ?? ""))}" alt="当前画面"></div>` : html`<p class="muted">设备还没报告屏幕型号。</p>`}
+      <section class="card"><h2>${d.gateway_id || localGateway ? "最近下发画面" : "现在显示"}</h2>
+        ${hasPanel ? html`<div class="screen${tall(s)}"><img class="preview" src="/preview/device/${d.mac}.png?v=${encodeURIComponent((d.last_mode ?? "") + ((d.gateway_id || localGateway ? d.tag_sent_at : d.last_seen) ?? ""))}" alt="当前画面"></div>` : html`<p class="muted">设备还没报告屏幕型号。</p>`}
         ${s.pin ? html`<div class="flash spread" style="margin:14px 0 0"><span>临时显示：<b>${pinText}</b></span>
           <form method="post" action="/admin/devices/${d.mac}/unpin"><button>恢复播放列表</button></form></div>` : ""}
         <form method="post" action="/admin/devices/${d.mac}/pin" class="row" style="margin-top:14px">
@@ -376,7 +385,7 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
           <select name="for">${opts("once", [["once", "显示一次"], ["1h", "1 小时"], ["3h", "3 小时"], ["today", "到今天结束"], ["forever", "直到取消"]])}</select>
           <button name="act" value="pin">临时显示</button>
           <button name="act" value="now" class="primary">立即显示</button></form>
-        <p class="muted small" style="margin-bottom:0">${d.gateway_id ? "立即显示通过 MQTT 发送。临时显示会等到下次推送。" : "实时模式下约每 5 秒检查刷新请求。休眠中的设备需等到定时唤醒或手动唤醒。"}</p>
+        <p class="muted small" style="margin-bottom:0">${d.gateway_id || localGateway ? "立即显示通过 MQTT 发送。临时显示会等到下次推送。" : "实时模式下约每 5 秒检查刷新请求。休眠中的设备需等到定时唤醒或手动唤醒。"}</p>
         ${d.gateway_id && d.width === 250 && d.height === 122 ? html`<form method="post" action="/admin/devices/${d.mac}/calibrate" style="margin-top:14px">
           <button>发送文字校准图</button>
           <p class="muted small">临时替换屏幕画面，保留原布局。看实体屏上的文字和竖线，左侧清晰选 A，右侧清晰选 B。保存播放设置后重新下发。</p>
@@ -399,7 +408,7 @@ function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
           <div class="row" style="margin-top:10px"><span>夜间每</span>
             <select name="nightMinutes">${opts(String(s.schedule.nightMinutes), [["0", "不刷新"], ["10", "10 分钟"], ["30", "30 分钟"], ["60", "1 小时"], ["120", "2 小时"], ["180", "3 小时"], ["360", "6 小时"]])}</select></div>
           ${d.gateway_id && d.width === 250 && d.height === 122 ? html`<div class="row" style="margin-top:10px"><label>2.13 寸像素排列 <select name="tagPacking">${opts(packing213(s), [["legacy", "B · 旧网关兼容（默认）"], ["standard", "A · 标准排列"]])}</select></label></div>` : ""}
-          <p class="muted small" style="margin-bottom:0">${d.gateway_id ? "按播放列表通过 MQTT 定时下发。要刷新自定义模板，请在播放列表选择「自由排版」。上次下发仅表示消息已发送，网关心跳不代表屏幕刷新。" : "刷新越少越省电。日历、日期牌一天只变一次，夜间间隔可以调长。"}</p>
+          <p class="muted small" style="margin-bottom:0">${localGateway ? "7.5 寸主屏通过 MQTT 定时下发，与蓝牙价签分别设置。保存后将下发当前布局。" : d.gateway_id ? "按播放列表通过 MQTT 定时下发。要刷新自定义模板，请在播放列表选择「自由排版」。上次下发仅表示消息已发送，网关心跳不代表屏幕刷新。" : "刷新越少越省电。日历、日期牌一天只变一次，夜间间隔可以调长。"}</p>
         </section>
         <div><button class="primary">保存播放设置</button></div>
       </form>
@@ -539,6 +548,7 @@ function deviceTab(db: Db, d: Device, s: DeviceSettings, now: Date): Tab {
         <label class="field"><span>大字字体</span><select name="font">${opts(s.font, fontOpts)}</select>
           <small>留言、诗词、倒数日等页面的大号中文。</small></label>
         <label class="check"><input type="checkbox" name="live" ${s.live ? raw("checked") : ""}> 实时模式（常亮不休眠，适合插 USB 电源时）</label>
+        ${panelGateway(db,d.mac) ? html`<p class="small muted">网关模式常驻 MQTT，实时模式开关仅在切回普通 Wi-Fi 模式后生效。</p>` : ""}
         <div style="margin-top:14px"><button class="primary">保存</button></div></form>
       <div class="stack">
         <section class="card"><h2>电量与连接</h2>${batteryChart(telemetry(db, d.mac, new Date(now.getTime() - 7 * 86_400_000).toISOString()), now)}

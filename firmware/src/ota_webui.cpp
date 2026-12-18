@@ -57,7 +57,7 @@ button:disabled{background:#999}.bar{height:12px;background:#eee;border-radius:6
 </div>
 <div class="card" id="gwCard" style="display:none">
   <h2 style="font-size:1rem;margin:0 0 .5rem">蓝牙网关模式</h2>
-  <p class="muted" style="margin:.2rem 0 .6rem">开启后本设备常驻扫描蓝牙价签并连接 MQTT，不休眠——需插 USB 常电，电池供电不适用。关闭则恢复普通刷屏深睡。</p>
+  <p class="muted" style="margin:.2rem 0 .6rem">开启后 7.5 寸主屏和两块蓝牙价签都通过 MQTT 收图，需新版服务端和 USB 常电。关闭后恢复普通 Wi-Fi 显示模式。</p>
   <p><label><input type="checkbox" id="gwOn" onchange="setGw()"> 启用网关模式</label></p>
   <p class="muted" id="gwMsg"></p>
 </div>

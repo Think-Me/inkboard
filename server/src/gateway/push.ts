@@ -5,6 +5,7 @@ import type { Db, Device } from "../db.js";
 import { getDevice } from "../db.js";
 import { panelOf } from "../deviceFrame.js";
 import { pickMode, getSettings } from "../data/devices.js";
+import { panelGateway, knownPanel } from "./panel75.js";
 import { calibration213 } from "./calibration.js";
 import { sendTagImage } from "./wire.js";
 import { publishImage } from "./mqtt.js";
@@ -59,6 +60,8 @@ export async function pushCalibration213(db: Db, d: Device, send = publishImage)
 export async function requestDisplay(db: Db, d: Device): Promise<string> {
   if (!d.gateway_id) {
     db.prepare("UPDATE device SET refresh_request = refresh_request + 1 WHERE mac = ?").run(d.mac);
+    if (panelGateway(db,d.mac)) return "7.5 寸主屏已加入 MQTT 下发队列";
+    if (knownPanel(db,d.mac)) return "主屏离线，已排队，等待网关重新连接";
     return getSettings(db, d).live ? "已请求刷新，等待设备轮询" : "已排队，设备在线轮询或下次唤醒时更新";
   }
   try {

@@ -224,7 +224,12 @@ export function deleteDevice(db: Db, mac: string): void {
 /** Forgets the device's owner and settings (it keeps its key and shows a new pairing code). */
 export function unbindDevice(db: Db, mac: string): void {
   mac = normalizeMac(mac);
-  db.prepare("UPDATE device SET owner_id = NULL, settings = NULL, state = NULL, pair_code = NULL WHERE mac = ?").run(mac);
+  db.prepare(`UPDATE device SET owner_id = NULL, settings = NULL, state = NULL, pair_code = NULL,
+    tag_sent_at = NULL, last_mode = NULL, refresh_request = 0 WHERE mac = ?`).run(mac);
+  // MQTT panels also cache their last delivered preview. The gateway schema
+  // may not exist yet in a standalone database opened by a maintenance tool.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_frame'").get())
+    db.prepare("DELETE FROM tag_frame WHERE mac = ?").run(mac);
   deleteRawSettings(db, `d:${mac}:`); // its own content
 }
 
