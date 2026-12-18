@@ -42,6 +42,7 @@
 #endif
 
 // ── Shared framebuffers (referenced by other modules via extern) ──
+const char *FW_BUILD = __DATE__ " " __TIME__;
 #if defined(LAZY_IMGBUF)
 uint8_t *imgBuf = nullptr;
 bool ensureImgBuf() {
@@ -1177,6 +1178,7 @@ void setup() {
     analogSetAttenuation(ADC_11db);
 #endif
     Serial.println("\n=== InkBoard ===");
+    Serial.printf("[BOOT] firmware build: %s\n", FW_BUILD);
 
     gpioInit();
     ctx.wakeupReason = detectWakeupReason();

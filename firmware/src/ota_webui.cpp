@@ -7,10 +7,13 @@
 #include <esp_ota_ops.h>
 #include "ota.h"
 #include "storage.h"
+#include "config.h"
 
 // Independent STA web server on 8080 so the existing captive portal (80) is untouched.
 static WebServer otaServer(8080);
 static bool otaWebRunning = false;
+static bool otaFinishPending = false;
+static unsigned long otaFinishAt = 0;
 #if defined(INK_GATEWAY)
 static unsigned long otaRestartAt = 0;
 #endif
@@ -162,6 +165,14 @@ static String otaJsonEscape(const String &s) {
 void startOtaWebUI() {
     if (otaWebRunning) return;
     otaServer.on("/", HTTP_GET, []() { otaServer.send_P(200, PSTR("text/html"), OTA_PAGE); });
+    otaServer.on("/info", HTTP_GET, []() {
+        otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+        otaServer.sendHeader("Cache-Control", "no-store");
+        String json = "{\"build\":\"" + String(FW_BUILD) + "\",\"ip\":\"" +
+                      WiFi.localIP().toString() + "\",\"heap\":" + String(ESP.getFreeHeap()) +
+                      ",\"ota_state\":\"" + String(otaState) + "\"}";
+        otaServer.send(200, "application/json", json);
+    });
     otaServer.on("/server", HTTP_GET, []() {
         otaServer.sendHeader("Access-Control-Allow-Origin", "*");
         String json = "{\"server\":\"" + otaJsonEscape(cfgServer) + "\",\"ip\":\"" +
@@ -221,11 +232,16 @@ void startOtaWebUI() {
     // void(void); upload state comes from otaServer.upload() (HTTPUpload&).
     otaServer.on("/ota", HTTP_POST,
         []() {
-            // Final handler runs after all upload chunks.
+            // Final handler runs after all upload chunks. Reply FIRST so the browser sees
+            // a success response; the actual ota_end + reboot happens in handleOtaWebUI()
+            // a moment later (calling ESP.restart() here would drop the HTTP response and
+            // make the page show "上传出错" even on a successful update).
             if (otaState == "uploading" && otaGot > 0) {
                 otaState = "flashing";
-                otaWriteFinish();           // reboots on success (never returns)
-                otaState = "failed";        // only reached on failure
+                otaFinishPending = true;
+                otaFinishAt = millis() + 200;
+            } else if (otaState != "flashing") {
+                otaState = "failed";
             }
             otaServer.send(200, "text/plain", String(otaState));
         },
@@ -272,6 +288,13 @@ void startOtaWebUI() {
 
 void handleOtaWebUI() {
     if (otaWebRunning) otaServer.handleClient();
+    if (otaFinishPending && (long)(millis() - otaFinishAt) >= 0) {
+        otaFinishPending = false;
+        if (!otaWriteFinish()) {   // reboots on success (never returns)
+            otaState = "failed";
+            Serial.println("[OTA-WEB] finish failed");
+        }
+    }
 #if defined(INK_GATEWAY)
     if (otaRestartAt != 0 && (long)(millis() - otaRestartAt) >= 0) {
         otaRestartAt = 0;

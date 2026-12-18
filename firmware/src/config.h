@@ -226,6 +226,9 @@ static const int COLOR_BUF_LEN = (W * H) / 4;  // 2bpp: 4 pixels per byte
 #define EPD_COLOR_FILE "/color.raw"
 #endif
 
+// Build stamp (date + time), shown at boot and by the 8080 /info endpoint.
+extern const char *FW_BUILD;
+
 // Shared framebuffers (defined in main.cpp)
 #if defined(LAZY_IMGBUF)
 // 7.5" build: the 48KB framebuffer is only allocated on demand for legacy 1bpp
