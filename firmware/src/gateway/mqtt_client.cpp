@@ -18,8 +18,16 @@
 static WiFiClient mqttTcp;
 static bool mqttConnected = false;
 static volatile uint32_t g_heartbeat_sec = 5;
-static char g_img_b64[1024];
-static uint8_t g_img_raw[800];
+// Buffers are allocated when the gateway starts (not static BSS) so the
+// display firmware keeps its heap when gateway mode is off.
+#define MQTT_B64_MAX  1024
+#define MQTT_RAW_MAX  800
+#define MQTT_CMD_MAX  2048
+#define MQTT_BODY_MAX 4096
+static char*    g_img_b64 = NULL;
+static uint8_t* g_img_raw = NULL;
+static char*    s_cmd_buf = NULL;
+static uint8_t* s_body    = NULL;
 
 extern int hb_cfg_load(uint32_t* sec);
 extern int hb_cfg_save(uint32_t sec);
@@ -113,10 +121,11 @@ static int b64_decode(const char* in, uint8_t* out, int out_max) {
 }
 
 static void handle_command(const char* msg, int len) {
-    static char buf[2048];
+    if (!s_cmd_buf) return;
+    char* buf = s_cmd_buf;
     char cmd[32] = "", arg[128] = "", dev[64] = "";
     uint8_t slot;
-    if (len > (int)sizeof(buf) - 1) len = sizeof(buf) - 1;
+    if (len > MQTT_CMD_MAX - 1) len = MQTT_CMD_MAX - 1;
     memcpy(buf, msg, len); buf[len] = '\0';
     if (json_str(buf, "cmd", cmd, sizeof(cmd)) != 0) { LOG_E("bad cmd json\r\n"); return; }
     json_str(buf, "dev", dev, sizeof(dev));
@@ -141,8 +150,8 @@ static void handle_command(const char* msg, int len) {
             strncpy(g_slots[slot].content, "image", sizeof(g_slots[slot].content) - 1);
         mqtt_publish_resp("img_b", 1);
     } else if (strcmp(cmd, "img_c") == 0) {
-        if (json_str(buf, "data", g_img_b64, sizeof(g_img_b64)) == 0) {
-            int n = b64_decode(g_img_b64, g_img_raw, sizeof(g_img_raw));
+        if (g_img_b64 && g_img_raw && json_str(buf, "data", g_img_b64, MQTT_B64_MAX) == 0) {
+            int n = b64_decode(g_img_b64, g_img_raw, MQTT_RAW_MAX);
             if (n > 0) ink_image_append(slot, g_img_raw, (uint16_t)n);
         }
     } else if (strcmp(cmd, "img_e") == 0) {
@@ -204,27 +213,27 @@ static void on_publish(uint8_t* payload, size_t len) {
     }
 }
 static void pump_incoming() {
+    if (!s_body) return;
     uint8_t hdr[5];
     while (mqttTcp.connected() && mqttTcp.available() >= 2) {
         hdr[0] = mqttTcp.read();
-        int idx = 0;
         // peek remaining length bytes
         int avail = mqttTcp.available();
         if (avail < 1) return;
         uint8_t first = mqttTcp.peek();
+        (void)first;
         uint32_t rem = 0; int mult = 1; uint8_t d;
-        int consumed = 0;
         do {
             if (mqttTcp.available() < 1) return;
-            d = mqttTcp.read(); consumed++;
+            d = mqttTcp.read();
             rem += (d & 0x7F) * mult; mult *= 128;
         } while (d & 0x80);
         uint8_t type = hdr[0] & 0xF0;
-        if (rem > 4096) { // unexpected; drain what we can
+        if (rem > MQTT_BODY_MAX) { // unexpected; drain what we can
             for (uint32_t i = 0; i < rem && mqttTcp.available(); i++) mqttTcp.read();
             continue;
         }
-        static uint8_t body[4096];
+        uint8_t* body = s_body;
         uint32_t got = 0;
         unsigned long t0 = millis();
         while (got < rem && mqttTcp.connected() && (millis() - t0) < 2000) {
@@ -270,5 +279,13 @@ static void mqtt_task(void* arg) {
 }
 
 void mqtt_client_start(void) {
+    if (!g_img_b64) g_img_b64 = (char *)malloc(MQTT_B64_MAX);
+    if (!g_img_raw) g_img_raw = (uint8_t *)malloc(MQTT_RAW_MAX);
+    if (!s_cmd_buf) s_cmd_buf = (char *)malloc(MQTT_CMD_MAX);
+    if (!s_body)    s_body    = (uint8_t *)malloc(MQTT_BODY_MAX);
+    if (!g_img_b64 || !g_img_raw || !s_cmd_buf || !s_body) {
+        LOG_E("mqtt buffer alloc failed, free heap %u\r\n", (unsigned)ESP.getFreeHeap());
+        return;
+    }
     xTaskCreate(mqtt_task, "mqtt", 6144, NULL, 5, NULL);
 }

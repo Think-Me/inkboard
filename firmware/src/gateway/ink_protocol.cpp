@@ -12,10 +12,11 @@
 /* 每屏独立的协议状态 */
 ink_slot_t g_slots[INK_SLOT_MAX];
 
-/* 图片帧缓冲（2bpp 索引色，最大支持 4.2寸 400x300）—— 两块屏共享一对 */
+/* 图片帧缓冲（2bpp 索引色，最大支持 4.2寸 400x300）—— 两块屏共享一对。
+ * 按需 malloc/free：常态（尤其网关模式关闭时）不占静态 RAM，把堆留给显示刷图。 */
 #define IMG_MAX INK_IMG_MAX_BYTES
-static uint8_t g_canvas[IMG_MAX];     /* 画布缓冲区（服务端 2bpp 数据，暂存区） */
-static uint8_t g_img[IMG_MAX];        /* 设备满幅缓冲区（渲染快照，传输用） */
+static uint8_t *g_canvas = NULL;      /* 画布缓冲区（服务端 2bpp 数据，按需分配） */
+static uint8_t *g_img = NULL;         /* 设备满幅缓冲区（渲染快照，传输期分配） */
 static uint32_t g_img_rx_len = 0;
 static uint8_t  g_img_owner_slot = 0; /* 当前 canvas 属于哪个 slot */
 static SemaphoreHandle_t g_canvas_mutex = NULL; /* 保护 canvas 写入 vs render 读取 */
@@ -46,7 +47,7 @@ extern int wifi_is_ready(void);
 
 static void ink_do_calendar(uint8_t slot);
 static void ink_do_clear(uint8_t slot);
-static void ink_do_image_end(uint8_t slot);
+static void ink_do_image_end(uint8_t slot, uint32_t gen);
 static void ink_clock_task(void *arg);
 
 /* -------- clock 队列操作（在 mqtt 任务上下文调用，单生产者） -------- */
@@ -307,9 +308,17 @@ static void ink_do_clear(uint8_t slot)
 void ink_image_begin(uint8_t slot)
 {
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        g_img_owner_slot = slot;
-        g_img_rx_len = 0;
-        g_img_gen++;
+        if (!g_canvas) g_canvas = (uint8_t *)malloc(IMG_MAX);
+        if (!g_canvas) {
+            LOG_E("image canvas alloc failed (%d bytes, free heap %u)\r\n",
+                  (int)IMG_MAX, (unsigned)ESP.getFreeHeap());
+            g_img_owner_slot = 0xFF;
+            g_img_rx_len = 0;
+        } else {
+            g_img_owner_slot = slot;
+            g_img_rx_len = 0;
+            g_img_gen++;
+        }
         xSemaphoreGive(g_canvas_mutex);
     }
 }
@@ -324,7 +333,9 @@ int ink_image_append(uint8_t slot, const uint8_t *data, uint16_t len)
     expected = (cw * ch + 3) / 4;
 
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        if (g_img_owner_slot != slot) {
+        if (!g_canvas) {
+            ret = -1;
+        } else if (g_img_owner_slot != slot) {
             ret = -2; /* 属另一屏的分片，忽略 */
         } else if ((int)g_img_rx_len + len > expected) {
             ret = -1;
@@ -354,22 +365,38 @@ static int ink_flush_frame(uint8_t slot, int cw, int ch)
     const uint8_t *planes[1];
     uint32_t lens[1];
 
+    if (!g_img && (g_img = (uint8_t *)malloc(IMG_MAX)) == NULL) {
+        LOG_E("image render alloc failed (%d bytes, free heap %u)\r\n",
+              (int)IMG_MAX, (unsigned)ESP.getFreeHeap());
+        return -5;
+    }
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
+        if (!g_canvas) {
+            xSemaphoreGive(g_canvas_mutex);
+            free(g_img);
+            g_img = NULL;
+            return -4;
+        }
         render_transform(g_canvas, cw, ch, g_img, c->screen_w, c->screen_h,
                          c->screen_vw, c->screen_vh, c->screen_vx, c->screen_vy,
                          c->screen_transform);
         xSemaphoreGive(g_canvas_mutex);
     } else {
+        free(g_img);
+        g_img = NULL;
         return -4;
     }
 
     img_len = (c->screen_w * c->screen_h + 3) / 4;
     planes[0] = g_img;
     lens[0] = img_len;
-    return ink_transfer_direct_frame(slot, RENDER_FORMAT_INDEXED_2BPP, 1, planes, lens);
+    int rc = ink_transfer_direct_frame(slot, RENDER_FORMAT_INDEXED_2BPP, 1, planes, lens);
+    free(g_img);
+    g_img = NULL;
+    return rc;
 }
 
-static void ink_do_image_end(uint8_t slot)
+static void ink_do_image_end(uint8_t slot, uint32_t gen)
 {
     int cw, ch, expected;
     ink_slot_t *c = &g_slots[slot];
@@ -378,12 +405,18 @@ static void ink_do_image_end(uint8_t slot)
     expected = (cw * ch + 3) / 4;
     if ((int)g_img_rx_len != expected) {
         LOG_E("image size mismatch slot=%d: %d != %d\r\n", slot, (int)g_img_rx_len, expected);
-        return;
-    }
-    if (ink_flush_frame(slot, cw, ch) == 0) {
+    } else if (ink_flush_frame(slot, cw, ch) == 0) {
         LOG_I("image displayed OK slot=%d\r\n", slot);
     } else {
         LOG_E("image display failed slot=%d\r\n", slot);
+    }
+    /* Reclaim the canvas once idle; skip if a newer image has already started. */
+    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
+        if (g_canvas && g_img_gen == gen) {
+            free(g_canvas);
+            g_canvas = NULL;
+        }
+        xSemaphoreGive(g_canvas_mutex);
     }
 }
 
@@ -412,7 +445,7 @@ static void ink_clock_task(void *arg)
             }
             switch (job.act) {
                 case JOB_CLEAR:   ink_do_clear(job.slot); break;
-                case JOB_IMAGE:   ink_do_image_end(job.slot); break;
+                case JOB_IMAGE:   ink_do_image_end(job.slot, job.gen); break;
                 default:          ink_do_calendar(job.slot); break;
             }
         }
