@@ -66,3 +66,46 @@ void render_fill(uint8_t *buf, int w, int h, uint8_t color)
     fill = (uint8_t)(fill | (fill << 2) | (fill << 4) | (fill << 6));
     memset(buf, fill, (w * h + 3) / 4);
 }
+
+/* Produce the exact same bytes as render_transform() would write to dst, but only
+ * for destination bytes [byte_off, byte_off+byte_len). Destination packing mirrors
+ * set_pixel(): flat pixel p = y*full_w + x goes to byte p/4 at shift 6-(x&3)*2. */
+void render_transform_chunk(const uint8_t *src, int cw, int ch,
+                            uint8_t *out, int full_w, int full_h,
+                            int visible_w, int visible_h, int visible_x, int visible_y,
+                            int transform, uint32_t byte_off, uint32_t byte_len)
+{
+    int rotation = transform & 3;
+    int mirror_x = (transform >> 2) & 1;
+    int mirror_y = (transform >> 3) & 1;
+    uint32_t pixels = (uint32_t)full_w * (uint32_t)full_h;
+
+    for (uint32_t i = 0; i < byte_len; i++) {
+        uint32_t bi = byte_off + i;
+        uint8_t b = 0x55;  // default: four white pixels (code 1)
+        for (int k = 0; k < 4; k++) {
+            uint32_t p = bi * 4 + (uint32_t)k;
+            if (p >= pixels) break;
+            int dy = (int)(p / (uint32_t)full_w);
+            int dx = (int)(p % (uint32_t)full_w);
+            uint8_t v = 1;  // white padding
+            int tx = dx - visible_x, ty = dy - visible_y;
+            if (tx >= 0 && tx < visible_w && ty >= 0 && ty < visible_h) {
+                if (mirror_x) tx = visible_w - 1 - tx;
+                if (mirror_y) ty = visible_h - 1 - ty;
+                int sx = 0, sy = 0;
+                switch (rotation) {
+                    case 1: sx = ty;        sy = ch - 1 - tx; break;
+                    case 2: sx = cw - 1 - tx; sy = ch - 1 - ty; break;
+                    case 3: sx = cw - 1 - ty; sy = tx; break;
+                    default: sx = tx;        sy = ty; break;
+                }
+                if (sx >= 0 && sx < cw && sy >= 0 && sy < ch)
+                    v = get_pixel(src, cw, sx, sy);
+            }
+            int shift = 6 - ((dx & 3) * 2);
+            b = (uint8_t)((b & (uint8_t)~(0x03 << shift)) | ((v & 0x03) << shift));
+        }
+        out[i] = b;
+    }
+}

@@ -8,15 +8,15 @@
 #include "ink_protocol.h"
 #include "render.h"
 #include "gateway_hal.h"
+#include "config.h"
 
 /* 每屏独立的协议状态 */
 ink_slot_t g_slots[INK_SLOT_MAX];
 
-/* 图片帧缓冲（2bpp 索引色，最大支持 4.2寸 400x300）—— 两块屏共享一对。
- * 按需 malloc/free：常态（尤其网关模式关闭时）不占静态 RAM，把堆留给显示刷图。 */
-#define IMG_MAX INK_IMG_MAX_BYTES
-static uint8_t *g_canvas = NULL;      /* 画布缓冲区（服务端 2bpp 数据，按需分配） */
-static uint8_t *g_img = NULL;         /* 设备满幅缓冲区（渲染快照，传输期分配） */
+/* 图片画布复用主固件静态的 48KB imgBuf（7.5 寸 IMG_BUF_LEN=48000，足够放 4.2寸
+ * 400x300 的 30000 字节画布），不再向堆申请 30KB 大块——网关模式下堆只剩 ~50KB
+ * 且高度碎片化，大块 malloc 会失败。输出帧改为分块实时变换后直接发 BLE。 */
+static uint8_t *g_canvas = NULL;      /* 指向 imgBuf */
 static uint32_t g_img_rx_len = 0;
 static uint8_t  g_img_owner_slot = 0; /* 当前 canvas 属于哪个 slot */
 static SemaphoreHandle_t g_canvas_mutex = NULL; /* 保护 canvas 写入 vs render 读取 */
@@ -49,6 +49,9 @@ static void ink_do_calendar(uint8_t slot);
 static void ink_do_clear(uint8_t slot);
 static void ink_do_image_end(uint8_t slot, uint32_t gen);
 static void ink_clock_task(void *arg);
+typedef void (*ink_chunk_fill_fn)(void *ctx, uint8_t *dst, uint32_t off, uint32_t len);
+static int ink_transfer_filled_frame(uint8_t slot, uint8_t format, uint32_t total,
+                                     ink_chunk_fill_fn fill, void *ctx);
 
 /* -------- clock 队列操作（在 mqtt 任务上下文调用，单生产者） -------- */
 static void job_enqueue(uint8_t slot, job_act_t act, uint32_t gen)
@@ -76,6 +79,7 @@ void ink_protocol_init(void)
     }
     g_clock_sem = xSemaphoreCreateBinary();
     g_canvas_mutex = xSemaphoreCreateMutex();
+    g_canvas = imgBuf;  // reuse the static 48KB display framebuffer as tag canvas
 }
 
 /* 复位某 slot 的停等状态（断线时调用） */
@@ -307,18 +311,11 @@ static void ink_do_clear(uint8_t slot)
 /* ---------------- 图片分片接收（共享 canvas） ---------------- */
 void ink_image_begin(uint8_t slot)
 {
-    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        if (!g_canvas) g_canvas = (uint8_t *)malloc(IMG_MAX);
-        if (!g_canvas) {
-            LOG_E("image canvas alloc failed (%d bytes, free heap %u)\r\n",
-                  (int)IMG_MAX, (unsigned)ESP.getFreeHeap());
-            g_img_owner_slot = 0xFF;
-            g_img_rx_len = 0;
-        } else {
-            g_img_owner_slot = slot;
-            g_img_rx_len = 0;
-            g_img_gen++;
-        }
+    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
+        if (!g_canvas) g_canvas = imgBuf;
+        g_img_owner_slot = slot;
+        g_img_rx_len = 0;
+        g_img_gen++;
         xSemaphoreGive(g_canvas_mutex);
     }
 }
@@ -332,12 +329,12 @@ int ink_image_append(uint8_t slot, const uint8_t *data, uint16_t len)
     render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
     expected = (cw * ch + 3) / 4;
 
-    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        if (!g_canvas) {
+    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
+        if (!g_canvas || expected > IMG_BUF_LEN) {
             ret = -1;
         } else if (g_img_owner_slot != slot) {
             ret = -2; /* 属另一屏的分片，忽略 */
-        } else if ((int)g_img_rx_len + len > expected) {
+        } else if ((int)g_img_rx_len + len > expected || (int)g_img_rx_len + len > IMG_BUF_LEN) {
             ret = -1;
         } else {
             memcpy(g_canvas + g_img_rx_len, data, len);
@@ -355,49 +352,41 @@ void ink_image_end(uint8_t slot)
     job_enqueue(slot, JOB_IMAGE, g_img_gen);
 }
 
-/* 渲染 + 传输（clock 任务内串行执行）。
- * canvas 读完后立即释放锁，之后只用 g_img 快照做 BLE 传输，
- * 因此传输期间 mqtt 可暂存下一张图到 canvas，互不干扰。 */
+/* Fill callback for ink_transfer_filled_frame(): transforms canvas bytes on demand. */
+typedef struct {
+    const uint8_t *src;
+    int cw, ch, full_w, full_h, visible_w, visible_h, visible_x, visible_y, transform;
+} tfill_ctx_t;
+
+static void fill_transformed_chunk(void *vctx, uint8_t *dst, uint32_t off, uint32_t len)
+{
+    tfill_ctx_t *t = (tfill_ctx_t *)vctx;
+    render_transform_chunk(t->src, t->cw, t->ch, dst, t->full_w, t->full_h,
+                           t->visible_w, t->visible_h, t->visible_x, t->visible_y,
+                           t->transform, off, len);
+}
+
+/* 渲染 + 传输（clock 任务内串行执行）：不分配满幅输出缓冲，边变换边发 BLE。 */
 static int ink_flush_frame(uint8_t slot, int cw, int ch)
 {
     ink_slot_t *c = &g_slots[slot];
-    uint32_t img_len;
-    const uint8_t *planes[1];
-    uint32_t lens[1];
+    uint32_t total = ((uint32_t)c->screen_w * (uint32_t)c->screen_h + 3) / 4;
+    tfill_ctx_t tf = { g_canvas, cw, ch, c->screen_w, c->screen_h,
+                       c->screen_vw, c->screen_vh, c->screen_vx, c->screen_vy, c->screen_transform };
+    if (!tf.src) return -4;
 
-    if (!g_img && (g_img = (uint8_t *)malloc(IMG_MAX)) == NULL) {
-        LOG_E("image render alloc failed (%d bytes, free heap %u)\r\n",
-              (int)IMG_MAX, (unsigned)ESP.getFreeHeap());
-        return -5;
-    }
-    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        if (!g_canvas) {
-            xSemaphoreGive(g_canvas_mutex);
-            free(g_img);
-            g_img = NULL;
-            return -4;
-        }
-        render_transform(g_canvas, cw, ch, g_img, c->screen_w, c->screen_h,
-                         c->screen_vw, c->screen_vh, c->screen_vx, c->screen_vy,
-                         c->screen_transform);
+    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
+        int rc = ink_transfer_filled_frame(slot, RENDER_FORMAT_INDEXED_2BPP, total,
+                                           fill_transformed_chunk, &tf);
         xSemaphoreGive(g_canvas_mutex);
-    } else {
-        free(g_img);
-        g_img = NULL;
-        return -4;
+        return rc;
     }
-
-    img_len = (c->screen_w * c->screen_h + 3) / 4;
-    planes[0] = g_img;
-    lens[0] = img_len;
-    int rc = ink_transfer_direct_frame(slot, RENDER_FORMAT_INDEXED_2BPP, 1, planes, lens);
-    free(g_img);
-    g_img = NULL;
-    return rc;
+    return -4;
 }
 
 static void ink_do_image_end(uint8_t slot, uint32_t gen)
 {
+    (void)gen;
     int cw, ch, expected;
     ink_slot_t *c = &g_slots[slot];
 
@@ -409,14 +398,6 @@ static void ink_do_image_end(uint8_t slot, uint32_t gen)
         LOG_I("image displayed OK slot=%d\r\n", slot);
     } else {
         LOG_E("image display failed slot=%d\r\n", slot);
-    }
-    /* Reclaim the canvas once idle; skip if a newer image has already started. */
-    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        if (g_canvas && g_img_gen == gen) {
-            free(g_canvas);
-            g_canvas = NULL;
-        }
-        xSemaphoreGive(g_canvas_mutex);
     }
 }
 
@@ -526,6 +507,93 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *data, uint32_t len)
         crc = g_crc32_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
     }
     return crc ^ 0xFFFFFFFFu;
+}
+
+/* ---------------- 图片传输（分块生成帧，整次传输共用同一 tx） ---------------- */
+/* Sends a `total`-byte plane whose contents are produced on demand by `fill`
+ * (used for streaming the transform straight from the canvas without a full-size
+ * destination buffer). */
+static int ink_transfer_filled_frame(uint8_t slot, uint8_t format, uint32_t total,
+                                     ink_chunk_fill_fn fill, void *ctx)
+{
+    uint8_t desc[20];
+    uint8_t resp[INK_RESP_BUF_MAX];
+    uint16_t resp_len;
+    uint32_t crc = 0;
+    uint16_t chunk_size;
+    int status;
+    uint8_t tx;
+    ink_slot_t *c = &g_slots[slot];
+
+    tx = ++c->tx;
+    if (tx == 0) { c->tx = 1; tx = 1; }
+
+    {
+        uint8_t tmp[128];
+        uint32_t off = 0;
+        while (off < total) {
+            uint32_t n = total - off;
+            if (n > sizeof(tmp)) n = sizeof(tmp);
+            fill(ctx, tmp, off, n);
+            crc = crc32_update(crc, tmp, n);
+            off += n;
+        }
+    }
+
+    memset(desc, 0, sizeof(desc));
+    desc[0] = 0x01;
+    desc[1] = format;
+    desc[2] = 1;
+    desc[3] = 0;
+    desc[4] = total & 0xFF;
+    desc[5] = (total >> 8) & 0xFF;
+    desc[6] = (total >> 16) & 0xFF;
+    desc[7] = (total >> 24) & 0xFF;
+    desc[8] = crc & 0xFF;
+    desc[9] = (crc >> 8) & 0xFF;
+    desc[10] = (crc >> 16) & 0xFF;
+    desc[11] = (crc >> 24) & 0xFF;
+    desc[12] = total & 0xFF;
+    desc[13] = (total >> 8) & 0xFF;
+    desc[14] = (total >> 16) & 0xFF;
+    desc[15] = (total >> 24) & 0xFF;
+
+    status = ink_command_tx(slot, INK_CMD_TRANSFER_BEGIN, desc, sizeof(desc), resp, &resp_len, 30000, tx);
+    if (status != 0) { LOG_E("TRANSFER_BEGIN failed slot=%d status=%d\r\n", slot, status); return status; }
+    chunk_size = c->write_payload;
+    if (resp_len >= 4) {
+        uint16_t device_chunk = resp[2] | (resp[3] << 8);
+        if (device_chunk && device_chunk < chunk_size) chunk_size = device_chunk;
+    }
+    if (chunk_size < 20) chunk_size = 20;
+    LOG_I("transfer begin slot=%d total=%d chunk=%d\r\n", slot, (int)total, chunk_size);
+
+    {
+        uint8_t payload[4 + 512];
+        uint32_t off = 0;
+        while (off < total) {
+            uint32_t max_chunk = (uint32_t)(chunk_size - 4);
+            if (max_chunk > 512) max_chunk = 512;
+            uint32_t remaining = total - off;
+            uint32_t chunk = remaining < max_chunk ? remaining : max_chunk;
+            payload[0] = off & 0xFF;
+            payload[1] = (off >> 8) & 0xFF;
+            payload[2] = (off >> 16) & 0xFF;
+            payload[3] = (off >> 24) & 0xFF;
+            fill(ctx, payload + 4, off, chunk);
+            status = ink_command_tx(slot, INK_CMD_TRANSFER_WRITE, payload, 4 + chunk, resp, &resp_len, 15000, tx);
+            if (status != 0) {
+                LOG_E("TRANSFER_WRITE failed slot=%d status=%d off=%d\r\n", slot, status, (int)off);
+                ink_command_tx(slot, INK_CMD_TRANSFER_ABORT, NULL, 0, resp, &resp_len, 5000, tx);
+                return status;
+            }
+            off += chunk;
+        }
+    }
+    status = ink_command_tx(slot, INK_CMD_TRANSFER_COMMIT, NULL, 0, resp, &resp_len, 60000, tx);
+    if (status != 0) { LOG_E("TRANSFER_COMMIT failed slot=%d\r\n", slot); return status; }
+    LOG_I("transfer commit done slot=%d\r\n", slot);
+    return 0;
 }
 
 /* ---------------- 图片传输（直接帧，整次传输共用同一 tx） ---------------- */

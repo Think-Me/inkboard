@@ -1401,7 +1401,7 @@ void setup() {
     else {
         clearTemporaryOnlineWindow();
         postRuntimeMode("interval");
-        if (focusListening) {
+        if (focusListening && !gatewayModeActive()) {
             Serial.println("[FOCUS] Focus listening enabled, keeping WiFi connected in interval mode");
         } else {
             WiFi.disconnect(true);
@@ -1654,7 +1654,7 @@ void loop() {
         ctx.lastClockTick += 1000UL;
         timeChanged = true;
     }
-    if (timeChanged && cfgSleepMin > 180 && !focusListening) {
+    if (timeChanged && cfgSleepMin > 180 && !focusListening && !gatewayModeActive()) {
         int currentPeriod = currentPeriodIndex();
         if (currentPeriod != lastRenderedPeriod) {
             updateTimeDisplay();

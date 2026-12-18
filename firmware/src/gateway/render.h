@@ -19,4 +19,12 @@ void render_transform(const uint8_t *src, int cw, int ch,
                       int visible_w, int visible_h, int visible_x, int visible_y,
                       int transform);
 
+/* Same output as render_transform(), but only fills the destination byte range
+ * [byte_off, byte_off + byte_len) — lets the gateway stream a transformed frame
+ * straight to BLE without allocating a full-screen destination buffer. */
+void render_transform_chunk(const uint8_t *src, int cw, int ch,
+                            uint8_t *out, int full_w, int full_h,
+                            int visible_w, int visible_h, int visible_x, int visible_y,
+                            int transform, uint32_t byte_off, uint32_t byte_len);
+
 #endif /* __RENDER_H__ */
