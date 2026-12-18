@@ -2,6 +2,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
+#include <LittleFS.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -20,6 +21,13 @@ static uint8_t *g_canvas = NULL;      /* 画布缓冲区（按需分配） */
 static int      g_canvas_cap = 0;     /* 当前 g_canvas 的已分配字节数 */
 static uint32_t g_img_rx_len = 0;
 static uint8_t  g_img_owner_slot = 0; /* 当前 canvas 属于哪个 slot */
+// When the heap is too fragmented for a 30KB contiguous block, the canvas is stored
+// in a LittleFS temp file instead (streamed back with a one-row cache for transforms).
+static bool     g_img_is_file = false;
+static int      g_img_file_id = -1;
+static File     g_img_file;
+static bool     g_file_busy[2] = {false, false};
+static const char *const TAG_FILES[2] = {"/tagimg0.tmp", "/tagimg1.tmp"};
 static SemaphoreHandle_t g_canvas_mutex = NULL; /* 保护 canvas 写入 vs render 读取 */
 
 static SemaphoreHandle_t g_clock_sem = NULL;
@@ -35,7 +43,8 @@ typedef struct {
     uint8_t  slot;
     uint8_t  act;
     uint32_t gen;
-    uint8_t *buf;      /* JOB_IMAGE: detached canvas (owned by this job) */
+    uint8_t *buf;      /* JOB_IMAGE: detached RAM canvas (owned by this job) */
+    int8_t   file_id;  /* JOB_IMAGE: detached file-canvas index, or -1 */
     uint32_t rx_len;
 } clock_job_t;
 #define JOB_Q_SIZE 8
@@ -50,7 +59,7 @@ extern int wifi_is_ready(void);
 
 static void ink_do_calendar(uint8_t slot);
 static void ink_do_clear(uint8_t slot);
-static void ink_do_image_end(uint8_t slot, uint8_t *buf, uint32_t rx_len);
+static void ink_do_image_end(uint8_t slot, uint8_t *buf, int8_t file_id, uint32_t rx_len);
 static void ink_clock_task(void *arg);
 typedef void (*ink_chunk_fill_fn)(void *ctx, uint8_t *dst, uint32_t off, uint32_t len);
 static int ink_transfer_filled_frame(uint8_t slot, uint8_t format, uint32_t total,
@@ -65,16 +74,18 @@ static void job_enqueue(uint8_t slot, job_act_t act, uint32_t gen)
     g_job_q[g_job_head].act = (uint8_t)act;
     g_job_q[g_job_head].gen = gen;
     g_job_q[g_job_head].buf = NULL;
+    g_job_q[g_job_head].file_id = -1;
     g_job_q[g_job_head].rx_len = 0;
     g_job_head = next;
     if (g_clock_sem) xSemaphoreGive(g_clock_sem);
 }
 
-static void job_enqueue_image(uint8_t slot, uint32_t gen, uint8_t *buf, uint32_t rx_len)
+static void job_enqueue_image(uint8_t slot, uint32_t gen, uint8_t *buf, int8_t file_id, uint32_t rx_len)
 {
     int next = (g_job_head + 1) % JOB_Q_SIZE;
     if (next == g_job_tail) {
         if (buf) free(buf);
+        if (file_id >= 0) g_file_busy[file_id] = false;
         LOG_E("job queue full, dropping image slot=%d\r\n", slot);
         return;
     }
@@ -82,6 +93,7 @@ static void job_enqueue_image(uint8_t slot, uint32_t gen, uint8_t *buf, uint32_t
     g_job_q[g_job_head].act = JOB_IMAGE;
     g_job_q[g_job_head].gen = gen;
     g_job_q[g_job_head].buf = buf;
+    g_job_q[g_job_head].file_id = file_id;
     g_job_q[g_job_head].rx_len = rx_len;
     g_job_head = next;
     if (g_clock_sem) xSemaphoreGive(g_clock_sem);
@@ -345,6 +357,16 @@ void ink_image_begin(uint8_t slot)
     }
 
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
+        // Drop any unfinished previous receive (e.g. missing img_e).
+        if (g_img_is_file && g_img_file_id >= 0) {
+            if (g_img_file) g_img_file.close();
+            g_file_busy[g_img_file_id] = false;
+            g_img_file_id = -1;
+            g_img_is_file = false;
+        }
+        g_img_owner_slot = 0xFF;
+        g_img_rx_len = 0;
+
         if (g_canvas && g_canvas_cap < need) {
             free(g_canvas);
             g_canvas = NULL;
@@ -354,17 +376,33 @@ void ink_image_begin(uint8_t slot)
             g_canvas = (uint8_t *)malloc(need);  // only the size this tag actually needs
             g_canvas_cap = g_canvas ? need : 0;
         }
-        if (!g_canvas) {
-            LOG_E("image canvas alloc failed (%d bytes, free heap %u)\r\n",
-                  need, (unsigned)ESP.getFreeHeap());
-            g_img_owner_slot = 0xFF;
-            g_img_rx_len = 0;
-        } else {
+        if (g_canvas) {
+            g_img_is_file = false;
             g_img_owner_slot = slot;
-            g_img_rx_len = 0;
             g_img_gen++;
-            LOG_I("image begin slot=%d need=%d cap=%d heap=%u\r\n",
+            LOG_I("image begin slot=%d need=%d ram cap=%d heap=%u\r\n",
                   slot, need, g_canvas_cap, (unsigned)ESP.getFreeHeap());
+        } else {
+            // Heap is too fragmented for a contiguous block: use a LittleFS temp file.
+            LOG_E("image canvas malloc failed (%d bytes, free heap %u, max block %u) -> flash file\r\n",
+                  need, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+            int id = -1;
+            for (int i = 0; i < 2; i++) if (!g_file_busy[i]) { id = i; break; }
+            if (id < 0) {
+                LOG_E("image begin slot=%d: both tag files busy\r\n", slot);
+            } else {
+                g_img_file = LittleFS.open(TAG_FILES[id], "w");
+                if (!g_img_file) {
+                    LOG_E("image begin slot=%d: open %s failed\r\n", slot, TAG_FILES[id]);
+                } else {
+                    g_file_busy[id] = true;
+                    g_img_file_id = id;
+                    g_img_is_file = true;
+                    g_img_owner_slot = slot;
+                    g_img_gen++;
+                    LOG_I("image begin slot=%d need=%d flash file %d\r\n", slot, need, id);
+                }
+            }
         }
         xSemaphoreGive(g_canvas_mutex);
     }
@@ -380,11 +418,18 @@ int ink_image_append(uint8_t slot, const uint8_t *data, uint16_t len)
     expected = (cw * ch + 3) / 4;
 
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        if (!g_canvas || expected > g_canvas_cap || expected > IMG_MAX) {
-            ret = -1;
-        } else if (g_img_owner_slot != slot) {
+        if (g_img_owner_slot != slot) {
             ret = -2; /* 属另一屏的分片，忽略 */
-        } else if ((int)g_img_rx_len + len > expected) {
+        } else if ((int)g_img_rx_len + len > expected || expected > IMG_MAX) {
+            ret = -1;
+        } else if (g_img_is_file) {
+            if (g_img_file.write(data, len) != len) {
+                ret = -1;
+                LOG_E("image append slot=%d: flash write failed at %d\r\n", slot, (int)g_img_rx_len);
+            } else {
+                g_img_rx_len += len;
+            }
+        } else if (!g_canvas || expected > g_canvas_cap) {
             ret = -1;
         } else {
             memcpy(g_canvas + g_img_rx_len, data, len);
@@ -400,21 +445,29 @@ int ink_image_append(uint8_t slot, const uint8_t *data, uint16_t len)
 void ink_image_end(uint8_t slot)
 {
     uint8_t *buf = NULL;
+    int8_t file_id = -1;
     uint32_t rx_len = 0, gen = 0;
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
         gen = g_img_gen;
         if (g_img_owner_slot == slot) {
-            buf = g_canvas;
             rx_len = g_img_rx_len;
-            g_canvas = NULL;
-            g_canvas_cap = 0;
+            if (g_img_is_file) {
+                if (g_img_file) g_img_file.close();
+                file_id = (int8_t)g_img_file_id;
+                g_img_file_id = -1;
+            } else {
+                buf = g_canvas;
+                g_canvas = NULL;
+                g_canvas_cap = 0;
+            }
+            g_img_is_file = false;
             g_img_owner_slot = 0xFF;
             g_img_rx_len = 0;
         }
         xSemaphoreGive(g_canvas_mutex);
     }
-    LOG_I("image end slot=%d rx=%d\r\n", slot, (int)rx_len);
-    job_enqueue_image(slot, gen, buf, rx_len);
+    LOG_I("image end slot=%d rx=%d%s\r\n", slot, (int)rx_len, file_id >= 0 ? " (flash)" : "");
+    job_enqueue_image(slot, gen, buf, file_id, rx_len);
 }
 
 /* Fill callback for ink_transfer_filled_frame(): transforms canvas bytes on demand. */
@@ -444,21 +497,125 @@ static int ink_flush_frame(uint8_t slot, int cw, int ch, const uint8_t *canvas)
                                      fill_transformed_chunk, &tf);
 }
 
-static void ink_do_image_end(uint8_t slot, uint8_t *buf, uint32_t rx_len)
+/* ---------- flash-file canvas: transform straight from a LittleFS file ---------- */
+typedef struct {
+    File *f;
+    int cw, ch, full_w, full_h, visible_w, visible_h, visible_x, visible_y, transform;
+    int cached_row;
+    uint32_t cache_start;
+    int cache_len;
+    uint8_t cache[256];
+} ffill_ctx_t;
+
+static bool file_load_row(ffill_ctx_t *t, int sy)
+{
+    if (sy == t->cached_row) return true;
+    if (sy < 0 || sy >= t->ch) return false;
+    uint32_t start = ((uint32_t)sy * (uint32_t)t->cw) / 4;
+    uint32_t end = (((uint32_t)(sy + 1) * (uint32_t)t->cw) - 1) / 4;
+    uint32_t len = end - start + 1;
+    if (len > sizeof(t->cache)) len = sizeof(t->cache);
+    if (!t->f->seek(start)) { t->cached_row = -1; return false; }
+    int got = 0;
+    while (got < (int)len) {
+        int n = (int)t->f->read(t->cache + got, len - (uint32_t)got);
+        if (n <= 0) break;
+        got += n;
+    }
+    if (got <= 0) { t->cached_row = -1; return false; }
+    t->cache_start = start;
+    t->cache_len = got;
+    t->cached_row = sy;
+    return true;
+}
+
+static uint8_t file_get_pixel(ffill_ctx_t *t, int x, int y)
+{
+    if (!file_load_row(t, y)) return 1;  // white
+    uint32_t idx = ((uint32_t)y * (uint32_t)t->cw + (uint32_t)x) / 4;
+    if (idx < t->cache_start || idx >= t->cache_start + (uint32_t)t->cache_len) return 1;
+    uint8_t b = t->cache[idx - t->cache_start];
+    int shift = 6 - ((x & 3) * 2);
+    return (uint8_t)((b >> shift) & 0x03);
+}
+
+static void fill_file_chunk(void *vctx, uint8_t *dst, uint32_t off, uint32_t len)
+{
+    ffill_ctx_t *t = (ffill_ctx_t *)vctx;
+    int rotation = t->transform & 3;
+    int mirror_x = (t->transform >> 2) & 1;
+    int mirror_y = (t->transform >> 3) & 1;
+    uint32_t pixels = (uint32_t)t->full_w * (uint32_t)t->full_h;
+
+    for (uint32_t i = 0; i < len; i++) {
+        uint32_t bi = off + i;
+        uint8_t b = 0x55;  // white padding
+        for (int k = 0; k < 4; k++) {
+            uint32_t p = bi * 4 + (uint32_t)k;
+            if (p >= pixels) break;
+            int dy = (int)(p / (uint32_t)t->full_w);
+            int dx = (int)(p % (uint32_t)t->full_w);
+            uint8_t v = 1;
+            int tx = dx - t->visible_x, ty = dy - t->visible_y;
+            if (tx >= 0 && tx < t->visible_w && ty >= 0 && ty < t->visible_h) {
+                if (mirror_x) tx = t->visible_w - 1 - tx;
+                if (mirror_y) ty = t->visible_h - 1 - ty;
+                int sx = 0, sy = 0;
+                switch (rotation) {
+                    case 1: sx = ty;          sy = t->ch - 1 - tx; break;
+                    case 2: sx = t->cw - 1 - tx; sy = t->ch - 1 - ty; break;
+                    case 3: sx = t->cw - 1 - ty; sy = tx; break;
+                    default: sx = tx;         sy = ty; break;
+                }
+                if (sx >= 0 && sx < t->cw && sy >= 0 && sy < t->ch)
+                    v = file_get_pixel(t, sx, sy);
+            }
+            int shift = 6 - ((dx & 3) * 2);
+            b = (uint8_t)((b & (uint8_t)~(0x03 << shift)) | ((v & 0x03) << shift));
+        }
+        dst[i] = b;
+    }
+}
+
+static int ink_flush_frame_file(uint8_t slot, int cw, int ch, int8_t file_id)
+{
+    ink_slot_t *c = &g_slots[slot];
+    uint32_t total = ((uint32_t)c->screen_w * (uint32_t)c->screen_h + 3) / 4;
+    if (file_id < 0 || file_id > 1) return -4;
+    File f = LittleFS.open(TAG_FILES[file_id], "r");
+    if (!f) { LOG_E("image file missing: %s\r\n", TAG_FILES[file_id]); return -4; }
+    ffill_ctx_t tf;
+    memset(&tf, 0, sizeof(tf));
+    tf.f = &f;
+    tf.cw = cw; tf.ch = ch;
+    tf.full_w = c->screen_w; tf.full_h = c->screen_h;
+    tf.visible_w = c->screen_vw; tf.visible_h = c->screen_vh;
+    tf.visible_x = c->screen_vx; tf.visible_y = c->screen_vy;
+    tf.transform = c->screen_transform;
+    tf.cached_row = -1;
+    int rc = ink_transfer_filled_frame(slot, RENDER_FORMAT_INDEXED_2BPP, total,
+                                       fill_file_chunk, &tf);
+    f.close();
+    return rc;
+}
+
+static void ink_do_image_end(uint8_t slot, uint8_t *buf, int8_t file_id, uint32_t rx_len)
 {
     int cw, ch, expected;
     ink_slot_t *c = &g_slots[slot];
 
     render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
     expected = (cw * ch + 3) / 4;
-    if (!buf || (int)rx_len != expected) {
+    if ((!buf && file_id < 0) || (int)rx_len != expected) {
         LOG_E("image size mismatch slot=%d: %d != %d\r\n", slot, (int)rx_len, expected);
-    } else if (ink_flush_frame(slot, cw, ch, buf) == 0) {
+    } else if ((buf ? ink_flush_frame(slot, cw, ch, buf)
+                    : ink_flush_frame_file(slot, cw, ch, file_id)) == 0) {
         LOG_I("image displayed OK slot=%d\r\n", slot);
     } else {
         LOG_E("image display failed slot=%d\r\n", slot);
     }
     if (buf) free(buf);
+    if (file_id >= 0) g_file_busy[file_id] = false;
 }
 
 /* ---------------- 事件驱动 clock 任务（单任务串行刷新） ---------------- */
@@ -482,7 +639,7 @@ static void ink_clock_task(void *arg)
             g_job_tail = (g_job_tail + 1) % JOB_Q_SIZE;
             switch (job.act) {
                 case JOB_CLEAR:   ink_do_clear(job.slot); break;
-                case JOB_IMAGE:   ink_do_image_end(job.slot, job.buf, job.rx_len); break;
+                case JOB_IMAGE:   ink_do_image_end(job.slot, job.buf, job.file_id, job.rx_len); break;
                 default:          ink_do_calendar(job.slot); break;
             }
         }
