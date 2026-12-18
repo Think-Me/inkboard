@@ -784,6 +784,7 @@ static int ink_transfer_filled_frame(uint8_t slot, uint8_t format, uint32_t tota
     {
         uint8_t payload[4 + 512];
         uint32_t off = 0;
+        uint32_t crc_sent = 0;
         while (off < total) {
             uint32_t max_chunk = (uint32_t)(chunk_size - 4);
             if (max_chunk > 512) max_chunk = 512;
@@ -794,6 +795,7 @@ static int ink_transfer_filled_frame(uint8_t slot, uint8_t format, uint32_t tota
             payload[2] = (off >> 16) & 0xFF;
             payload[3] = (off >> 24) & 0xFF;
             fill(ctx, payload + 4, off, chunk);
+            crc_sent = crc32_update(crc_sent, payload + 4, chunk);
             status = ink_command_tx(slot, INK_CMD_TRANSFER_WRITE, payload, 4 + chunk, resp, &resp_len, 15000, tx);
             if (status != 0) {
                 LOG_E("TRANSFER_WRITE failed slot=%d status=%d off=%d\r\n", slot, status, (int)off);
@@ -802,9 +804,12 @@ static int ink_transfer_filled_frame(uint8_t slot, uint8_t format, uint32_t tota
             }
             off += chunk;
         }
+        LOG_I("transfer sent slot=%d total=%d crc=%08x sent_crc=%08x %s\r\n",
+              slot, (int)total, (unsigned)crc, (unsigned)crc_sent,
+              crc == crc_sent ? "OK" : "MISMATCH");
     }
     status = ink_command_tx(slot, INK_CMD_TRANSFER_COMMIT, NULL, 0, resp, &resp_len, 60000, tx);
-    if (status != 0) { LOG_E("TRANSFER_COMMIT failed slot=%d\r\n", slot); return status; }
+    if (status != 0) { LOG_E("TRANSFER_COMMIT failed slot=%d status=%d\r\n", slot, status); return status; }
     LOG_I("transfer commit done slot=%d\r\n", slot);
     return 0;
 }
