@@ -1838,9 +1838,14 @@ static void showFailureDiagnostic(const char *reason) {
 static void handleFailure(const char *reason) {
     Serial.printf("[DIAG] %s | SSID=%s | Server=%s\n",
                   reason, cfgSSID.c_str(), cfgServer.c_str());
+    // A button wake keeps the device online for a while even when content failed,
+    // so the :8080 page stays reachable (e.g. to fix the server address).
+    bool keepOnline = (ctx.wakeupReason == WakeupReason::BUTTON) || temporaryOnlineActive();
 #if LOCAL_CALENDAR
-    offlineFallback(reason);
-    return;
+    if (!keepOnline) {
+        offlineFallback(reason);
+        return;
+    }
 #endif
 
     // Offline with a cached frame: no diagnostic screen (it costs a full refresh and
@@ -1856,6 +1861,10 @@ static void handleFailure(const char *reason) {
         ctx.state = DeviceState::DISPLAYING;
         ctx.setupDoneAt = millis();
         resetRetryCount();
+        if (keepOnline) {
+            extendTemporaryOnlineWindow("button wakeup (content failed)");
+            return;
+        }
         enterDeepSleep(effectiveSleepMinutes());
         return;
     }
@@ -1882,6 +1891,10 @@ static void handleFailure(const char *reason) {
         ctx.state = DeviceState::DISPLAYING;
         ctx.setupDoneAt = millis();
         resetRetryCount();
+        if (keepOnline) {
+            extendTemporaryOnlineWindow("button wakeup (content failed)");
+            return;
+        }
         enterDeepSleep(effectiveSleepMinutes());
         return;
     }
@@ -1889,6 +1902,14 @@ static void handleFailure(const char *reason) {
     // Nothing cached: tell the user what is wrong.
     showFailureDiagnostic(reason);
     delay(5000);
+
+    if (keepOnline) {
+        ctx.state = DeviceState::DISPLAYING;
+        ctx.setupDoneAt = millis();
+        resetRetryCount();
+        extendTemporaryOnlineWindow("button wakeup (content failed)");
+        return;
+    }
 
     int retryCount = getRetryCount();
     if (retryCount < MAX_RETRY_COUNT) {
@@ -2601,7 +2622,12 @@ static void checkConfigButton() {
                     Serial.println("[BTN] Short press in setup mode -> calendar");
                     ctx.wantLeavePortal = true;
                 } else {
+#if defined(OTA_WEBUI)
+                    Serial.println("[BTN] Short press while awake -> keep web UI up");
+                    extendTemporaryOnlineWindow("button short press");
+#else
                     Serial.println("[BTN] Short press while awake; no action");
+#endif
                 }
             }
         }

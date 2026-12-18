@@ -6,6 +6,7 @@
 #include <WebServer.h>
 #include <esp_ota_ops.h>
 #include "ota.h"
+#include "storage.h"
 
 // Independent STA web server on 8080 so the existing captive portal (80) is untouched.
 static WebServer otaServer(8080);
@@ -26,8 +27,8 @@ input[type=file]{width:100%}button{padding:.6rem 1.2rem;font-size:1rem;border:0;
 button:disabled{background:#999}.bar{height:12px;background:#eee;border-radius:6px;overflow:hidden;margin-top:.6rem}
 .bar>i{display:block;height:100%;width:0;background:#06c;transition:width .2s}.muted{color:#777;font-size:.85rem}
 .warn{background:#fff6e0;border:1px solid #f0c060;padding:.6rem;border-radius:6px;font-size:.85rem}</style></head>
-<body><h1>墨水屏固件升级 (OTA)</h1>
-<div class="warn">升级时请勿断电。网关模式下设备插 USB 常电、始终可访问。</div>
+<body><h1>墨水屏升级与设置</h1>
+<div class="warn">升级时请勿断电。短按板子按键唤醒后本页保持可用约 10 分钟；网关模式下插 USB 常电、始终可访问。</div>
 <div class="card">
   <p>选择 <b>firmware.bin</b>（约 1.2MB）：</p>
   <input type="file" id="f" accept=".bin,application/octet-stream">
@@ -35,7 +36,33 @@ button:disabled{background:#999}.bar{height:12px;background:#eee;border-radius:6
   <div class="bar"><i id="bar"></i></div>
   <p class="muted" id="msg">状态：空闲</p>
 </div>
+<div class="card">
+  <h2 style="font-size:1rem;margin:0 0 .5rem">服务器地址</h2>
+  <p class="muted" style="margin:.2rem 0 .5rem">设备 IP：<span id="ip">-</span></p>
+  <input type="text" id="srv" style="width:100%;padding:.5rem;box-sizing:border-box" placeholder="https://ink.example.com">
+  <p><button id="sb" onclick="saveServer()">保存服务器地址</button></p>
+  <p class="muted" id="smsg"></p>
+</div>
 <script>
+function loadServer(){
+  fetch('/server').then(function(r){return r.json()}).then(function(d){
+    document.getElementById('srv').value=d.server||'';
+    document.getElementById('ip').textContent=d.ip||location.hostname;
+  }).catch(function(){});
+}
+function saveServer(){
+  var v=document.getElementById('srv').value.trim();
+  var m=document.getElementById('smsg');
+  if(!/^https?:\/\/[^\/\s]+/.test(v)){m.textContent='请填写以 http:// 或 https:// 开头的地址';return}
+  var b=document.getElementById('sb');b.disabled=true;
+  fetch('/server',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'server='+encodeURIComponent(v)})
+    .then(function(r){return r.json()}).then(function(d){
+      b.disabled=false;
+      if(d.ok){m.textContent='已保存，下次刷新生效';document.getElementById('srv').value=d.server||v}
+      else{m.textContent='保存失败：'+(d.msg||'')}
+    }).catch(function(){b.disabled=false;m.textContent='请求出错'});
+}
+loadServer();
 function setMsg(s){document.getElementById('msg').textContent='状态：'+s}
 function upload(){
   const f=document.getElementById('f').files[0];
@@ -68,9 +95,48 @@ static String otaStatusJson() {
     return json;
 }
 
+static bool otaValidUrl(const String &url) {
+    if (url.length() == 0 || url.length() > 200) return false;
+    return url.startsWith("http://") || url.startsWith("https://");
+}
+
+static String otaJsonEscape(const String &s) {
+    String out;
+    for (unsigned int i = 0; i < s.length(); i++) {
+        char c = s.charAt(i);
+        if (c == '"' || c == '\\') { out += '\\'; out += c; }
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out += c;
+    }
+    return out;
+}
+
 void startOtaWebUI() {
     if (otaWebRunning) return;
     otaServer.on("/", HTTP_GET, []() { otaServer.send(200, "text/html", OTA_PAGE); });
+    otaServer.on("/server", HTTP_GET, []() {
+        otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+        String json = "{\"server\":\"" + otaJsonEscape(cfgServer) + "\",\"ip\":\"" +
+                      otaJsonEscape(WiFi.localIP().toString()) + "\"}";
+        otaServer.send(200, "application/json", json);
+    });
+    otaServer.on("/server", HTTP_POST, []() {
+        otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+        String url = otaServer.arg("server");
+        url.trim();
+        if (!otaValidUrl(url)) {
+            otaServer.send(200, "application/json",
+                           "{\"ok\":false,\"msg\":\"服务器地址必须以 http:// 或 https:// 开头\"}");
+            return;
+        }
+        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
+        saveServerUrl(url);
+        Serial.printf("[OTA-WEB] Server URL saved: %s\n", url.c_str());
+        otaServer.send(200, "application/json",
+                       "{\"ok\":true,\"server\":\"" + otaJsonEscape(url) + "\"}");
+    });
     otaServer.on("/ota_status", HTTP_GET, []() {
         otaServer.sendHeader("Access-Control-Allow-Origin", "*");
         otaServer.send(200, "application/json", otaStatusJson());
