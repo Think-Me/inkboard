@@ -1,0 +1,16 @@
+[Unit]
+Description=InkTag Cross-platform BLE Gateway (MQTT to BLE bridge)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/inktag-gw
+ExecStart=/opt/inktag-gw/inktag-gateway
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
