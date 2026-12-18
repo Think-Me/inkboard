@@ -10,7 +10,7 @@ import { asDevice } from "../data/content.js";
 import { prepareCanvas, resolveCanvas, galleryWeather } from "./templateData.js";
 import { listGateways, getGateway, setTodoItems, setHeartbeatSec, tagMac, setLastMode, upsertTagDevice, tagWithSize } from "./db.js";
 import { sendTagImage } from "./wire.js";
-import { publishCommand, publishImage } from "./mqtt.js";
+import { publishCommand, publishCommandWithAck, publishImage } from "./mqtt.js";
 import { renderCanvas, renderCanvasPng, measureItems, weatherDesc, renderTodo } from "./canvas.js";
 import { fetchWeather, renderWeather } from "./weather.js";
 import { processImage } from "./image.js";
@@ -68,8 +68,13 @@ export function gatewayApiRoutes(app: Hono, db: Db, send = publishImage): void {
   app.post("/api/gateways/:id/cmd", async (c) => {
     const gwId = c.req.param("id");
     const cmd = (await c.req.json()) as Record<string, unknown>;
+    if (cmd.cmd === "set_hb" && typeof cmd.sec === "number") {
+      const res = await publishCommandWithAck(gwId, cmd, 3000);
+      if (res === "ok") { setHeartbeatSec(db, gwId, cmd.sec); return c.json({ status: "ok" }); }
+      if (res === "timeout") return c.text("网关未确认（可能固件较旧或已离线）", 504);
+      return c.text("网关拒绝或 MQTT 未连接", 502);
+    }
     if (!publishCommand(gwId, cmd)) return c.text("MQTT 未连接", 503);
-    if (cmd.cmd === "set_hb" && typeof cmd.sec === "number") setHeartbeatSec(db, gwId, cmd.sec);
     return c.json({ status: "ok" });
   });
 

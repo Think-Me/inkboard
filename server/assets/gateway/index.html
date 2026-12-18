@@ -336,7 +336,7 @@ async function chooseModel(id,mac,model){
     await renderList();
   }catch(e){toast(e.message)}
 }
-async function setHeartbeat(id,sec){try{await api('/api/gateways/'+id+'/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'set_hb',sec:+sec})});toast(`心跳已设为 ${sec} 秒`)}catch(e){toast('设置失败：'+e)}}
+async function setHeartbeat(id,sec){try{await api('/api/gateways/'+id+'/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'set_hb',sec:+sec})});toast(`心跳已设为 ${sec} 秒`);await renderList()}catch(e){toast('设置失败：'+e.message);await renderList()}}
 
 /* ============ 编辑器状态 ============ */
 let ED=null;

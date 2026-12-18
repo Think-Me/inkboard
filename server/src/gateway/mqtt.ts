@@ -3,7 +3,7 @@
 // Enabled only when MQTT_BROKER is set (the inkboard-only install needs no broker).
 import mqtt from "mqtt";
 import type { Db } from "../db.js";
-import { upsertGateway, upsertTagDevice, tagWithSize } from "./db.js";
+import { upsertGateway, upsertTagDevice, tagWithSize, setHeartbeatSec } from "./db.js";
 import { type TagDevice } from "./types.js";
 
 let client: mqtt.MqttClient | undefined;
@@ -31,9 +31,10 @@ export function startGatewayMqtt(db: Db): void {
     const gwId = parts[1], kind = parts[2];
     if (kind === "status") {
       try {
-        const s = JSON.parse(payload.toString()) as { gw?: string; content?: string; devices?: TagDevice[] };
+        const s = JSON.parse(payload.toString()) as { gw?: string; content?: string; devices?: TagDevice[]; hb?: number };
         const tags = (s.devices ?? []).map(tag => tagWithSize(db, gwId, tag));
         upsertGateway(db, gwId, s.content ?? "", tags);
+        if (typeof s.hb === "number" && s.hb >= 2 && s.hb <= 55) setHeartbeatSec(db, gwId, s.hb);
         for (const tag of tags) upsertTagDevice(db, gwId, tag);
       } catch (e) {
         console.warn(`[gateway] status parse fail ${gwId}: ${e instanceof Error ? e.message : e}`);
@@ -94,6 +95,33 @@ export async function publishImage(gwId: string, dev: string, data: Uint8Array, 
 }
 
 const queues = new Map<string, Promise<boolean>>();
+
+/** Publishes a command and waits for the gateway's resp ack. */
+export async function publishCommandWithAck(gwId: string, cmd: Record<string, unknown>, timeoutMs = 3000): Promise<"ok" | "fail" | "timeout"> {
+  const name = String(cmd.cmd ?? "");
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finishFn: ((ok: boolean) => void) | undefined;
+  const promise = new Promise<boolean>((resolve) => {
+    let done = false;
+    let waiter!: AckWaiter;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const i = waiters.indexOf(waiter);
+      if (i >= 0) waiters.splice(i, 1);
+      resolve(ok);
+    };
+    timer = setTimeout(() => { timedOut = true; finish(false); }, timeoutMs);
+    waiter = { gwId, cmd: name, finish };
+    finishFn = finish;
+    waiters.push(waiter);
+  });
+  if (!publishCommand(gwId, cmd)) { finishFn?.(false); return "fail"; }
+  const ok = await promise;
+  return ok ? "ok" : timedOut ? "timeout" : "fail";
+}
 
 interface AckWaiter { gwId: string; cmd: string; finish: (ok: boolean) => void; }
 const waiters: AckWaiter[] = [];

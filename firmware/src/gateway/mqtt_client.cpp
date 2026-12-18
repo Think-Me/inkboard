@@ -113,6 +113,20 @@ static int json_str(const char* json, const char* key, char* out, int out_max) {
     int nn = (int)(e - s); if (nn > out_max - 1) nn = out_max - 1;
     memcpy(out, s, nn); out[nn] = '\0'; return 0;
 }
+static int json_int(const char* json, const char* key, int* out) {
+    char full[40]; const char *p;
+    snprintf(full, sizeof(full), "\"%s\":", key);
+    p = strstr(json, full); if (!p) return -1;
+    p += strlen(full);
+    while (*p == ' ' || *p == '\t') p++;
+    bool quoted = (*p == '"');
+    if (quoted) p++;
+    char* e = NULL;
+    long v = strtol(p, &e, 10);
+    if (e == p) return -1;
+    *out = (int)v;
+    return 0;
+}
 static int b64_decode(const char* in, uint8_t* out, int out_max) {
     static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     int len = (int)strlen(in), val = 0, bits = 0, j = 0;
@@ -128,7 +142,7 @@ static int b64_decode(const char* in, uint8_t* out, int out_max) {
 static void handle_command(const char* msg, int len) {
     if (!s_cmd_buf) return;
     char* buf = s_cmd_buf;
-    char cmd[32] = "", arg[128] = "", dev[64] = "";
+    char cmd[32] = "", dev[64] = "";
     uint8_t slot;
     if (len > MQTT_CMD_MAX - 1) len = MQTT_CMD_MAX - 1;
     memcpy(buf, msg, len); buf[len] = '\0';
@@ -171,9 +185,11 @@ static void handle_command(const char* msg, int len) {
         ink_image_end(slot);
         mqtt_publish_resp("img_e", 1);
     } else if (strcmp(cmd, "set_hb") == 0) {
-        if (json_str(buf, "sec", arg, sizeof(arg)) == 0) {
-            int sec = atoi(arg); if (sec < 2) sec = 2; if (sec > 55) sec = 55;
+        int sec = 0;
+        if (json_int(buf, "sec", &sec) == 0) {
+            if (sec < 2) sec = 2; if (sec > 55) sec = 55;
             g_heartbeat_sec = (uint32_t)sec; hb_cfg_save((uint32_t)sec);
+            LOG_I("cmd: set_hb %d (saved)\r\n", sec);
             mqtt_publish_resp("set_hb", 1);
         } else mqtt_publish_resp("set_hb", 0);
     } else {
@@ -184,7 +200,7 @@ static void handle_command(const char* msg, int len) {
 
 void mqtt_publish_status(void) {
     char json[1024]; int pos = 0, first = 1;
-    pos += snprintf(json + pos, sizeof(json) - pos, "{\"gw\":\"%s\",\"online\":true,\"devices\":[", MQTT_GW_ID);
+    pos += snprintf(json + pos, sizeof(json) - pos, "{\"gw\":\"%s\",\"online\":true,\"hb\":%u,\"devices\":[", MQTT_GW_ID, (unsigned)g_heartbeat_sec);
     for (int i = 0; i < INK_SLOT_MAX; i++) {
         ink_slot_t* c = &g_slots[i];
         if (!c->ready || !c->name[0]) continue;
