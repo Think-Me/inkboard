@@ -67,11 +67,13 @@ static void mqtt_connect_packet() {
     size_t clen = cid.length(), ulen = strlen(MQTT_USER), plen = strlen(MQTT_PASS);
     uint8_t variable[128];
     size_t vlen = 0;
-    if (10 + clen + ulen + plen > sizeof(variable)) {
+    if (16 + clen + ulen + plen > sizeof(variable)) {
         Serial.println("[MQTT] connect packet too large");
         return;
     }
-    variable[vlen++] = 0x00; variable[vlen++] = 0x04; // MQTT 3.1.1
+    variable[vlen++] = 0x00; variable[vlen++] = 0x04; // protocol name length = 4
+    variable[vlen++] = 'M'; variable[vlen++] = 'Q'; variable[vlen++] = 'T'; variable[vlen++] = 'T';
+    variable[vlen++] = 0x04; // MQTT protocol level 3.1.1
     variable[vlen++] = 0xC2; // CONNECT flags: user(0x80) + pass(0x40) + clean session(0x02)
     variable[vlen++] = 0x00; variable[vlen++] = 0x3C; // keepalive 60s
     variable[vlen++] = (clen >> 8) & 0xFF; variable[vlen++] = clen & 0xFF;
@@ -264,10 +266,29 @@ static void mqtt_task(void* arg) {
             mqttTcp.stop();
             if (mqttTcp.connect(MQTT_HOST, MQTT_PORT)) {
                 mqtt_connect_packet();
+                // Wait for and validate CONNACK (0x20 0x02 flags rc) before claiming success.
                 unsigned long t0 = millis();
-                while (mqttTcp.connected() && !mqttTcp.available() && (millis() - t0) < 3000) delay(10);
+                while (mqttTcp.connected() && mqttTcp.available() < 4 && (millis() - t0) < 3000) delay(10);
+                bool connackOk = false;
+                uint8_t rcode = 0xFF;
+                if (mqttTcp.connected() && mqttTcp.available() >= 4) {
+                    uint8_t ca[4];
+                    for (int i = 0; i < 4; i++) ca[i] = (uint8_t)mqttTcp.read();
+                    if (ca[0] == 0x20 && ca[1] == 0x02) {
+                        connackOk = (ca[3] == 0);
+                        rcode = ca[3];
+                    }
+                }
+                if (!connackOk) {
+                    LOG_E("MQTT CONNACK failed (rc=%u, connected=%d)\r\n",
+                          (unsigned)rcode, mqttTcp.connected() ? 1 : 0);
+                    mqttTcp.stop();
+                    mqttConnected = false;
+                    delay(3000);
+                    continue;
+                }
                 mqttConnected = true;
-                // CONNACK/SUBACK/PINGRESP are parsed and ignored by pump_incoming().
+                // SUBACK/PINGRESP/PUBLISH are parsed by pump_incoming().
                 mqtt_subscribe_packet();
                 mqtt_publish_status();
                 lastHb = lastPing = millis();
