@@ -11,6 +11,9 @@
 
 #include "epd_driver.h"
 #include "config.h"
+#if defined(INK_GATEWAY)
+#include "gateway/diagnostics.h"
+#endif
 
 #if defined(EPD_CONTROLLER_UC8179)
 
@@ -65,7 +68,11 @@ static void epdWaitBusy(unsigned long timeout_ms = 30000) {
     while (digitalRead(PIN_EPD_BUSY) == LOW) {
         delay(10);
         if (millis() - t0 > timeout_ms) {
+#if defined(INK_GATEWAY)
+            gwTrace("UC8179 BUSY timeout after %lu ms", timeout_ms);
+#else
             Serial.println("[EPD-UC8179] busy timeout");
+#endif
             return;
         }
     }
@@ -234,7 +241,14 @@ static void uc8179Refresh() {
     uc8179PowerOn();
     epdSendCommand(0x12);
     delay(100);
+#if defined(INK_GATEWAY)
+    const unsigned long start = millis();
+    const bool busy = digitalRead(PIN_EPD_BUSY) == LOW;
+#endif
     epdWaitBusy(30000);
+#if defined(INK_GATEWAY)
+    gwTrace("UC8179 BUSY at 100ms=%s, waited %lu ms", busy ? "low" : "high", millis() - start);
+#endif
     uc8179PowerOff();
 #endif
 }
@@ -383,7 +397,11 @@ void epdDisplay2bpp(const uint8_t *image2bpp) {
 void epdDisplay2bppPaged(const char *path) {
     File f = LittleFS.open(path, "r");
     if (!f) {
+#if defined(INK_GATEWAY)
+        gwTrace("UC8179 color file missing, BW fallback");
+#else
         Serial.println("[EPD-UC8179] color file missing, BW fallback");
+#endif
         if (ensureImgBuf()) {
             epdDisplay(imgBuf);
             releaseImgBuf();
@@ -394,13 +412,32 @@ void epdDisplay2bppPaged(const char *path) {
     uc8179InitController();
 
     uint8_t pageBuf[EPD_COLOR_PAGE];
+#if defined(INK_GATEWAY)
+    if (f.size() != COLOR_BUF_LEN) {
+        gwTrace("UC8179 invalid color file size %u", (unsigned)f.size());
+        return;
+    }
+#endif
+
+    auto readPage = [&]() -> int {
+        const int n = f.read(pageBuf, sizeof(pageBuf));
+        if (n > 0 && !(n & 1)) return n;
+        uc8179EndTransfer();
+#if defined(INK_GATEWAY)
+        gwTrace("UC8179 page read failed n=%d", n);
+#else
+        Serial.println("[EPD-UC8179] page read failed");
+#endif
+        return 0;
+    };
 
     // Pass 1: black plane — hold CS for the entire plane (matches uc8179WritePlane)
     epdSendCommand(0x10);
     f.seek(0);
     uc8179BeginTransfer(true);
     while (f.available()) {
-        const int n = f.read(pageBuf, sizeof(pageBuf));
+        const int n = readPage();
+        if (n <= 0) return;
         for (int i = 0; i + 1 < n; i += 2) {
             uint8_t bk = 0xFF;
             for (int px = 0; px < 4; px++) {
@@ -421,7 +458,8 @@ void epdDisplay2bppPaged(const char *path) {
     f.seek(0);
     uc8179BeginTransfer(true);
     while (f.available()) {
-        const int n = f.read(pageBuf, sizeof(pageBuf));
+        const int n = readPage();
+        if (n <= 0) return;
         for (int i = 0; i + 1 < n; i += 2) {
             uint8_t rd = COLOR_FILL_BLANK;
             for (int px = 0; px < 4; px++) {

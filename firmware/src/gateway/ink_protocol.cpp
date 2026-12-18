@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "ink_protocol.h"
+#include "diagnostics.h"
 #include "render.h"
 #include "gateway_hal.h"
 
@@ -267,7 +268,7 @@ void ink_protocol_start(uint8_t slot)
         c->write_payload = buf[4] | (buf[5] << 8);
         if (c->write_payload < 20) c->write_payload = 20;
     }
-    LOG_I("HELLO ok slot=%d frame_size=%d write_payload=%d\r\n", slot, c->frame_size, c->write_payload);
+    gwTrace("BLE HELLO ok slot=%d frame_size=%d write_payload=%d", slot, c->frame_size, c->write_payload);
 
     status = ink_command(slot, INK_CMD_GET_DEVICE_INFO, NULL, 0, buf, &len, 5000);
     if (status != 0) { LOG_E("GET_DEVICE_INFO failed slot=%d\r\n", slot); return; }
@@ -630,12 +631,12 @@ static void ink_do_image_end(uint8_t slot, uint8_t *buf, int8_t file_id, uint32_
     render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
     expected = (cw * ch + 3) / 4;
     if ((!buf && file_id < 0) || (int)rx_len != expected) {
-        LOG_E("image size mismatch slot=%d: %d != %d\r\n", slot, (int)rx_len, expected);
+        gwTrace("BLE image size mismatch slot=%d: %d != %d", slot, (int)rx_len, expected);
     } else if ((buf ? ink_flush_frame(slot, cw, ch, buf)
                     : ink_flush_frame_file(slot, cw, ch, file_id)) == 0) {
-        LOG_I("image displayed OK slot=%d\r\n", slot);
+        gwTrace("BLE image displayed OK slot=%d", slot);
     } else {
-        LOG_E("image display failed slot=%d\r\n", slot);
+        gwTrace("BLE image display failed slot=%d", slot);
     }
     if (buf) free(buf);
     if (file_id >= 0) g_file_busy[file_id] = false;

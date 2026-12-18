@@ -2,6 +2,7 @@
 // AES-GCM packets are verified before writing. The old image survives a
 // disconnect, a failed write or an invalid packet anywhere in the stream.
 #include "panel75.h"
+#include "diagnostics.h"
 #include "mqtt_client.h"
 #include "../config.h"
 #include "../storage.h"
@@ -61,69 +62,90 @@ void panel75Init(bool refreshAtBoot) {
     const uint8_t *token = (const uint8_t *)cfgDeviceToken.c_str();
     const size_t len = cfgDeviceToken.length();
     uint8_t digest[32], nonce[12];
-    if (!len || !mac(token, len, "inkboard/75/id", digest)) return;
+    if (!len) { gwTrace("7.5 init failed: device token missing"); return; }
+    if (!mac(token, len, "inkboard/75/id", digest)) { gwTrace("7.5 init failed: identity"); return; }
     hex(digest, 12, deviceId);
     esp_fill_random(nonce, sizeof(nonce));
     hex(nonce, 12, boot);
     char label[128];
     snprintf(label, sizeof(label), "inkboard/75/v1|%s|%s", MQTT_GW_ID, boot);
-    if (!mac(token, len, label, key)) return;
+    if (!mac(token, len, label, key)) { gwTrace("7.5 init failed: session"); return; }
     mbedtls_gcm_init(&gcm);
-    if (mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256) != 0) return;
+    int rc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256);
+    if (rc != 0) { gwTrace("7.5 init failed: GCM rc=%d", rc); return; }
     request = refreshAtBoot ? 1 : 0;
     enabled = true;
-    Serial.println("[GW] 7.5 MQTT receiver ready");
+    gwTrace("7.5 receiver ready, boot refresh=%d", (int)refreshAtBoot);
 }
 
-void panel75Request() { ++request; notify = true; }
+void panel75Request() { ++request; notify = true; gwTrace("7.5 button refresh requested"); }
 
 bool panel75Presence(char *out, size_t cap) {
     if (!enabled) return false;
     int n = snprintf(out, cap, "%s.%s.%u.%u.%u.%d", deviceId, boot, (unsigned)++sequence,
         (unsigned)request.load(), (unsigned)(readBatteryVoltage() * 1000), (int)WiFi.RSSI());
-    if (n <= 0 || (size_t)n + 66 > cap || !sign(out, out + n + 1)) return false;
+    if (n <= 0 || (size_t)n + 66 > cap || !sign(out, out + n + 1)) {
+        gwTrace("7.5 presence failed: signature");
+        return false;
+    }
     out[n] = '.';
+    gwPresenceBuilt(sequence);
     return true;
 }
 
 void panel75Poll() {
     if (notify.exchange(false)) mqtt_publish_status();
     if (nextChunk && millis() - lastPacket > 20000) {
-        Serial.println("[GW] 7.5 incomplete frame expired");
+        gwTrace("7.5 timeout waiting for packet %d/200", nextChunk);
         discard();
     }
 }
 
 bool panel75Receive(const char *id, int index, const uint8_t *packet, size_t len,
                     uint8_t *scratch, char proof[65]) {
-    if (!enabled || ready.load() || strlen(id) != 24 || index < 0 || index > chunks ||
-        len != (size_t)(index ? bytes : 5) + 16) return false;
-    if (index && (index != nextChunk || strcmp(id, frameId))) return false;
+    gwPanelPacket(index);
+    auto reject = [index](const char *reason) {
+        gwTrace("7.5 reject i=%d: %s", index, reason);
+        return false;
+    };
+    if (!enabled) return reject("receiver disabled");
+    if (ready.load()) return reject("display busy");
+    if (strlen(id) != 24 || index < 0 || index > chunks ||
+        len != (size_t)(index ? bytes : 5) + 16) return reject("invalid packet length or index");
+    if (index && (index != nextChunk || strcmp(id, frameId))) {
+        gwTrace("7.5 unexpected frame or packet i=%d, expected=%d", index, nextChunk);
+        return false;
+    }
     uint8_t iv[16] = {};
     const char digits[] = "0123456789abcdef";
     for (int i = 0; i < 24; ++i) {
         const char *p = strchr(digits, id[i]);
-        if (!p) return false;
+        if (!p) return reject("invalid frame id");
         iv[i/2] = (iv[i/2] << 4) | (p - digits);
     }
     iv[15] = (uint8_t)index;
-    if (mbedtls_gcm_auth_decrypt(&gcm, len-16, iv, sizeof(iv), nullptr, 0,
-            packet+len-16, 16, packet, scratch) != 0) return false;
+    int rc = mbedtls_gcm_auth_decrypt(&gcm, len-16, iv, sizeof(iv), nullptr, 0,
+            packet+len-16, 16, packet, scratch);
+    if (rc != 0) {
+        gwTrace("7.5 GCM verification failed i=%d rc=%d", index, rc);
+        return false;
+    }
     if (index == 0) {
         uint32_t seq = 0;
         for (int i = 0; i < 4; i++) seq = (seq << 8) | scratch[i];
-        if (seq <= accepted || seq > sequence || scratch[4] > 3) return false;
+        if (seq <= accepted || seq > sequence || scratch[4] > 3) return reject("stale sequence or bad rotation");
         discard();
         part = LittleFS.open(tmpPath, "w");
-        if (!part) return false;
+        if (!part) return reject("LittleFS open failed");
         accepted = seq;
         rotation = scratch[4];
         memcpy(frameId, id, sizeof(frameId));
-        Serial.printf("[GW] 7.5 receive start heap=%u max=%u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+        gwTrace("7.5 receive start heap=%u max=%u", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
     } else if (!part || part.write(scratch, bytes) != bytes) {
         discard();
-        return false;
+        return reject("LittleFS write failed");
     }
+    if (index && index % 50 == 0) gwTrace("7.5 received %d/200", index);
     nextChunk = index + 1;
     lastPacket = millis();
     if (index == chunks) {
@@ -133,15 +155,16 @@ bool panel75Receive(const char *id, int index, const uint8_t *packet, size_t len
         check.close();
         if (!complete || !LittleFS.rename(tmpPath, EPD_COLOR_FILE)) {
             discard();
-            return false;
+            return reject(complete ? "LittleFS rename failed" : "incomplete file");
         }
         nextChunk = 0;
         ready.store(true);
-        Serial.println("[GW] 7.5 frame verified and saved (96000 bytes)");
+        gwTrace("7.5 frame verified and saved (96000 bytes)");
     }
     char ack[48];
     snprintf(ack, sizeof(ack), "ack|%s|%d", id, index);
-    return sign(ack, proof);
+    if (!sign(ack, proof)) return reject("ack signing failed");
+    return true;
 }
 
 void panel75Display() {
@@ -149,9 +172,10 @@ void panel75Display() {
     setScreenRotation(rotation);
     g_colorStreamed = g_frameFresh = g_frameUnchanged = false;
     useColorBuf = true;
+    gwTrace("7.5 SPI refresh starting");
     smartDisplay(nullptr);
     displayMarkShowsCachedFrame(true);
     ready.store(false);
     notify = true;
-    Serial.println("[GW] 7.5 display cycle done");
+    gwTrace("7.5 display cycle returned");
 }

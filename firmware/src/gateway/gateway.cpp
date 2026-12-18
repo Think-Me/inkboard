@@ -9,6 +9,7 @@
 #include "gateway_hal.h"
 #include "ble_central.h"
 #include "ink_protocol.h"
+#include "diagnostics.h"
 #include "mqtt_client.h"
 
 extern void syncNTP();  // network.cpp
@@ -25,7 +26,7 @@ void gateway_start() {
     mqtt_client_start();
     Serial.printf("[GW] free heap after mqtt: %u\n", (unsigned)ESP.getFreeHeap());
     ble_central_init();
-    Serial.printf("[GW] free heap after ble: %u\n", (unsigned)ESP.getFreeHeap());
+    gwTrace("BLE initialized heap=%u", (unsigned)ESP.getFreeHeap());
 }
 
 void gateway_pump() {

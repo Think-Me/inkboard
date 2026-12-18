@@ -11,6 +11,7 @@
 
 #include "mqtt_client.h"
 #include "panel75.h"
+#include "diagnostics.h"
 #include <mbedtls/base64.h>
 #include "ble_central.h"
 #include "ink_protocol.h"
@@ -37,7 +38,13 @@ extern int wifi_is_ready(void);
 
 // ---------------- MQTT packet helpers ----------------
 static void mqtt_send(const uint8_t* data, size_t len) {
-    mqttTcp.write(data, len);
+    const size_t sent = mqttTcp.write(data, len);
+    if (sent != len) {
+        gwTrace("MQTT short write %u/%u, reconnecting", (unsigned)sent, (unsigned)len);
+        mqttTcp.stop();
+        mqttConnected = false;
+        gwMqttConnected(false);
+    }
     // WiFiClient::flush() discards incoming data, including a queued command.
 }
 static uint16_t mqtt_encode_len(uint8_t* buf, size_t len) {
@@ -61,8 +68,8 @@ static void pub_raw(const char* topic, const char* payload) {
     rem[0] = (tl >> 8) & 0xFF; rem[1] = tl & 0xFF;
     memcpy(rem + 2, topic, tl);
     mqtt_send(hdr, 1 + rlen);
-    mqtt_send(rem, 2 + tl);
-    mqtt_send((const uint8_t*)payload, pl);
+    if (mqttConnected) mqtt_send(rem, 2 + tl);
+    if (mqttConnected) mqtt_send((const uint8_t*)payload, pl);
 }
 static void mqtt_connect_packet() {
     String cid = String("inkgw-") + MQTT_GW_ID;
@@ -148,18 +155,22 @@ static void handle_command(const char* msg, int len) {
     uint8_t slot;
     if (len > MQTT_CMD_MAX - 1) len = MQTT_CMD_MAX - 1;
     memcpy(buf, msg, len); buf[len] = '\0';
-    if (json_str(buf, "cmd", cmd, sizeof(cmd)) != 0) { LOG_E("bad cmd json\r\n"); return; }
+    if (json_str(buf, "cmd", cmd, sizeof(cmd)) != 0) { gwTrace("MQTT invalid command"); return; }
     json_str(buf, "dev", dev, sizeof(dev));
     // A local panel packet must never fall through to the BLE slot-0 default.
     if (strcmp(cmd, "lcd") == 0) {
         char id[26], proof[65] = {};
         int index = -1;
         if (json_str(buf, "id", id, sizeof(id)) || strlen(id) != 24 ||
-            strspn(id, "0123456789abcdef") != 24 || json_int(buf, "i", &index)) return;
+            strspn(id, "0123456789abcdef") != 24 || json_int(buf, "i", &index)) {
+            gwTrace("lcd: invalid header");
+            return;
+        }
         size_t n = 0;
-        bool ok = json_str(buf, "data", g_img_b64, MQTT_B64_MAX) == 0 &&
-            mbedtls_base64_decode(g_img_raw, MQTT_RAW_MAX, &n, (const uint8_t *)g_img_b64, strlen(g_img_b64)) == 0 &&
-            panel75Receive(id, index, g_img_raw, n, (uint8_t *)g_img_b64, proof);
+        bool decoded = json_str(buf, "data", g_img_b64, MQTT_B64_MAX) == 0 &&
+            mbedtls_base64_decode(g_img_raw, MQTT_RAW_MAX, &n, (const uint8_t *)g_img_b64, strlen(g_img_b64)) == 0;
+        if (!decoded) gwTrace("lcd: Base64 decode failed i=%d", index);
+        bool ok = decoded && panel75Receive(id, index, g_img_raw, n, (uint8_t *)g_img_b64, proof);
         char reply[192];
         snprintf(reply, sizeof(reply), "{\"cmd\":\"lcd\",\"id\":\"%s\",\"i\":%d,\"ok\":%s,\"proof\":\"%s\"}",
                  id, index, ok ? "true" : "false", ok ? proof : "");
@@ -237,7 +248,7 @@ void mqtt_publish_status(void) {
     } else {
         pos += snprintf(json + pos, sizeof(json) - pos, "]}");
     }
-    if (pos >= (int)sizeof(json)) return;
+    if (pos >= (int)sizeof(json)) { gwTrace("MQTT status too large"); return; }
     pub_raw(MQTT_TOPIC_STATUS, json);
 }
 void mqtt_publish_resp(const char* cmd, int ok) {
@@ -279,7 +290,7 @@ static int mqtt_read_byte(uint32_t timeout_ms) {
 }
 
 static void mqtt_abort_stream(const char *why) {
-    LOG_E("mqtt %s — closing socket to resync\r\n", why);
+    gwTrace("MQTT %s - closing socket to resync", why);
     mqttTcp.stop();
     mqttConnected = false;
 }
@@ -303,6 +314,7 @@ static void pump_incoming() {
         }
         if (!ok) { mqtt_abort_stream("bad length"); return; }
         if (rem > MQTT_BODY_MAX) {  // unexpected; drain safely
+            gwTrace("MQTT oversized packet %u bytes", (unsigned)rem);
             for (uint32_t i = 0; i < rem; i++) {
                 if (mqtt_read_byte(5000) < 0) { mqtt_abort_stream("drain timeout"); return; }
             }
@@ -319,7 +331,14 @@ static void pump_incoming() {
             s_body[got++] = (uint8_t)b;
         }
         if (type == 0x30) on_publish(s_body, got);
-        // CONNACK(0x20)/PINGRESP(0xD0)/SUBACK(0x90) handled implicitly
+        if (type == 0x90) {
+            if (got == 3 && s_body[2] <= 2) {
+                gwTrace("MQTT command subscription confirmed");
+            } else {
+                // Keep the connection alive for telemetry even if the broker denies commands.
+                gwTrace("MQTT command subscription failed, check broker ACL");
+            }
+        }
     }
 }
 
@@ -330,8 +349,14 @@ static void mqtt_task(void* arg) {
     unsigned long lastHb = 0, lastPing = 0;
     while (1) {
         panel75Poll();
-        if (!wifi_is_ready()) { delay(1000); continue; }
+        if (!wifi_is_ready()) {
+            gwMqttConnected(false);
+            mqttConnected = false;
+            delay(1000);
+            continue;
+        }
         if (!mqttConnected || !mqttTcp.connected()) {
+            gwMqttConnected(false);
             if (mqttConnected) {
                 LOG_E("MQTT connection lost, reconnecting\r\n");
                 mqttConnected = false;
@@ -354,7 +379,7 @@ static void mqtt_task(void* arg) {
                     }
                 }
                 if (!connackOk) {
-                    LOG_E("MQTT CONNACK failed (rc=%u, connected=%d)\r\n",
+                    gwTrace("MQTT CONNACK failed (rc=%u, connected=%d)\r\n",
                           (unsigned)rcode, mqttTcp.connected() ? 1 : 0);
                     mqttTcp.stop();
                     mqttConnected = false;
@@ -363,18 +388,22 @@ static void mqtt_task(void* arg) {
                 }
                 mqttTcp.setNoDelay(true);
                 mqttConnected = true;
+                gwMqttConnected(true);
                 // SUBACK/PINGRESP/PUBLISH are parsed by pump_incoming().
                 mqtt_subscribe_packet();
+                if (!mqttConnected) continue;
                 mqtt_publish_status();
+                if (!mqttConnected) continue;
                 lastHb = lastPing = millis();
                 LOG_I("MQTT connected to %s:%d as %s (heap %u)\r\n", MQTT_HOST, MQTT_PORT, MQTT_GW_ID, (unsigned)ESP.getFreeHeap());
             } else {
                 mqttConnected = false;
-                LOG_E("MQTT connect failed, retry\r\n");
+                gwTrace("MQTT connect failed, retry\r\n");
                 delay(3000); continue;
             }
         }
         pump_incoming();
+        if (!mqttConnected) continue;
         unsigned long now = millis();
         if (now - lastPing > 30000) { mqtt_ping(); lastPing = now; }
         if (now - lastHb > g_heartbeat_sec * 1000UL) { mqtt_publish_status(); lastHb = now; }
@@ -388,12 +417,12 @@ void mqtt_client_start(void) {
     if (!s_cmd_buf) s_cmd_buf = (char *)malloc(MQTT_CMD_MAX);
     if (!s_body)    s_body    = (uint8_t *)malloc(MQTT_BODY_MAX);
     if (!g_img_b64 || !g_img_raw || !s_cmd_buf || !s_body) {
-        LOG_E("mqtt buffer alloc failed, free heap %u\r\n", (unsigned)ESP.getFreeHeap());
+        gwTrace("mqtt buffer alloc failed, free heap %u\r\n", (unsigned)ESP.getFreeHeap());
         return;
     }
     BaseType_t rc = xTaskCreate(mqtt_task, "mqtt", 6144, NULL, 5, NULL);
     if (rc != pdPASS) {
-        LOG_E("mqtt task create failed, free heap %u\r\n", (unsigned)ESP.getFreeHeap());
+        gwTrace("mqtt task create failed, free heap %u\r\n", (unsigned)ESP.getFreeHeap());
         return;
     }
     LOG_I("mqtt task started (heap %u)\r\n", (unsigned)ESP.getFreeHeap());
