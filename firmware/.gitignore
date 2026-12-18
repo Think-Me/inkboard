@@ -1,6 +1,9 @@
 # PlatformIO
 .pio
 
+# Generated at build time by build_stamp.py
+src/build_stamp.h
+
 # IDE
 .vscode/
 

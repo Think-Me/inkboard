@@ -42,7 +42,8 @@
 #endif
 
 // ── Shared framebuffers (referenced by other modules via extern) ──
-const char *FW_BUILD = __DATE__ " " __TIME__;
+#include "build_stamp.h"
+const char *FW_BUILD = FW_BUILD_STAMP;
 #if defined(LAZY_IMGBUF)
 uint8_t *imgBuf = nullptr;
 bool ensureImgBuf() {
