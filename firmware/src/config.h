@@ -227,7 +227,18 @@ static const int COLOR_BUF_LEN = (W * H) / 4;  // 2bpp: 4 pixels per byte
 #endif
 
 // Shared framebuffers (defined in main.cpp)
+#if defined(LAZY_IMGBUF)
+// 7.5" build: the 48KB framebuffer is only allocated on demand for legacy 1bpp
+// screens, so normal color display (LittleFS paged path) and gateway mode don't
+// reserve it permanently.
+extern uint8_t *imgBuf;
+bool ensureImgBuf();
+void releaseImgBuf();
+#else
 extern uint8_t imgBuf[];
+static inline bool ensureImgBuf() { return true; }
+static inline void releaseImgBuf() {}
+#endif
 #if EPD_BPP >= 2 && !defined(EPD_COLOR_PAGED)
 extern uint8_t *colorBuf;
 bool ensureColorBuf();

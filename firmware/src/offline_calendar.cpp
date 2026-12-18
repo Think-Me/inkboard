@@ -412,7 +412,29 @@ void holidaysUpdate(const String &server) {
 // Draws the calendar of ymd and refreshes the panel; false if memory is short.
 static bool drawCalendar(int32_t ymd, float batteryV) {
     const int y = ymd / 10000, m = ymd / 100 % 100, d = ymd % 100;
-#if EPD_STREAMS_FRAMES
+#if defined(EPD_COLOR_PAGED)
+    // Write the calendar bands to /color.raw, then display it from flash (no 48KB
+    // colour plane in RAM needed).
+    const int BAND = 24, rowBytes = W / 4;
+    uint8_t *band = (uint8_t *)malloc(rowBytes * BAND);
+    if (!band) return false;
+    File f = LittleFS.open(EPD_COLOR_FILE, "w");
+    if (!f) { free(band); return false; }
+    unsigned long t0 = millis();
+    bool ok = true;
+    for (int y0 = 0; y0 < H && ok; y0 += BAND) {
+        const int rows = H - y0 < BAND ? H - y0 : BAND;
+        CalTarget t = {W, H, LOCAL_CALENDAR_CODES, band, y0, rows, 2, screenRotation()};
+        calendarRender(t, y, m, d, batteryV);
+        size_t n = (size_t)rowBytes * rows;
+        if (f.write(band, n) != n) ok = false;
+    }
+    f.close();
+    free(band);
+    if (!ok) return false;
+    Serial.printf("[CAL] written to flash in %d-row bands, %lu ms\n", BAND, millis() - t0);
+    epdDisplay2bppPaged(EPD_COLOR_FILE);
+#elif EPD_STREAMS_FRAMES
     // in bands of rows straight into the panel: the calendar is drawn once per band
     const int BAND = 24, rowBytes = W / 4;
     uint8_t *band = (uint8_t *)malloc(rowBytes * BAND);
@@ -540,7 +562,13 @@ void frameFetched(const String &modeId) {
 #if LOCAL_CALENDAR
 static bool showCachedMessage() {
     if (!fileExists(MSG_FILE)) return false;
-#if EPD_STREAMS_FRAMES
+#if defined(EPD_COLOR_PAGED)
+    // Display the cached 2bpp frame straight from flash (no RAM colour plane).
+    File f = LittleFS.open(MSG_FILE, "r");
+    if (!f || f.size() != (size_t)COLOR_BUF_LEN) { if (f) f.close(); return false; }
+    f.close();
+    epdDisplay2bppPaged(MSG_FILE);
+#elif EPD_STREAMS_FRAMES
     // row by row from the file into the panel
     File f = LittleFS.open(MSG_FILE, "r");
     if (!f || f.size() != (size_t)COLOR_BUF_LEN || !epdStreamBegin()) { if (f) f.close(); return false; }

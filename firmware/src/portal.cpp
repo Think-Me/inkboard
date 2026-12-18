@@ -202,7 +202,7 @@ void startCaptivePortal() {
 
     // ── Route: Portal home page ─────────────────────────────
     webServer.on("/", HTTP_GET, []() {
-        webServer.send(200, "text/html", PORTAL_HTML);
+        webServer.send_P(200, PSTR("text/html"), PORTAL_HTML);
     });
 
     // ── Route: WiFi network scan ────────────────────────────

@@ -8,15 +8,15 @@
 #include "ink_protocol.h"
 #include "render.h"
 #include "gateway_hal.h"
-#include "config.h"
 
 /* 每屏独立的协议状态 */
 ink_slot_t g_slots[INK_SLOT_MAX];
 
-/* 图片画布复用主固件静态的 48KB imgBuf（7.5 寸 IMG_BUF_LEN=48000，足够放 4.2寸
- * 400x300 的 30000 字节画布），不再向堆申请 30KB 大块——网关模式下堆只剩 ~50KB
- * 且高度碎片化，大块 malloc 会失败。输出帧改为分块实时变换后直接发 BLE。 */
-static uint8_t *g_canvas = NULL;      /* 指向 imgBuf */
+/* 图片画布缓冲（2bpp 索引色，最大支持 4.2寸 400x300 = 30000 字节）。
+ * 按需 malloc 实际大小（2.13寸 7625 / 4.2寸 30000），传输结束后释放；
+ * 输出帧分块实时变换直发 BLE，不再需要第二块 30KB 满幅缓冲。 */
+#define IMG_MAX INK_IMG_MAX_BYTES
+static uint8_t *g_canvas = NULL;      /* 画布缓冲区（按需分配） */
 static uint32_t g_img_rx_len = 0;
 static uint8_t  g_img_owner_slot = 0; /* 当前 canvas 属于哪个 slot */
 static SemaphoreHandle_t g_canvas_mutex = NULL; /* 保护 canvas 写入 vs render 读取 */
@@ -79,7 +79,6 @@ void ink_protocol_init(void)
     }
     g_clock_sem = xSemaphoreCreateBinary();
     g_canvas_mutex = xSemaphoreCreateMutex();
-    g_canvas = imgBuf;  // reuse the static 48KB display framebuffer as tag canvas
 }
 
 /* 复位某 slot 的停等状态（断线时调用） */
@@ -311,11 +310,26 @@ static void ink_do_clear(uint8_t slot)
 /* ---------------- 图片分片接收（共享 canvas） ---------------- */
 void ink_image_begin(uint8_t slot)
 {
+    int cw, ch, need;
+    ink_slot_t *c = &g_slots[slot];
+    render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
+    need = (cw * ch + 3) / 4;
+
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
-        if (!g_canvas) g_canvas = imgBuf;
-        g_img_owner_slot = slot;
-        g_img_rx_len = 0;
-        g_img_gen++;
+        if (!g_canvas || need > IMG_MAX) {
+            if (g_canvas) { free(g_canvas); g_canvas = NULL; }
+            g_canvas = (uint8_t *)malloc(need);  // only the size this tag actually needs
+        }
+        if (!g_canvas) {
+            LOG_E("image canvas alloc failed (%d bytes, free heap %u)\r\n",
+                  need, (unsigned)ESP.getFreeHeap());
+            g_img_owner_slot = 0xFF;
+            g_img_rx_len = 0;
+        } else {
+            g_img_owner_slot = slot;
+            g_img_rx_len = 0;
+            g_img_gen++;
+        }
         xSemaphoreGive(g_canvas_mutex);
     }
 }
@@ -330,11 +344,11 @@ int ink_image_append(uint8_t slot, const uint8_t *data, uint16_t len)
     expected = (cw * ch + 3) / 4;
 
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
-        if (!g_canvas || expected > IMG_BUF_LEN) {
+        if (!g_canvas || expected > IMG_MAX) {
             ret = -1;
         } else if (g_img_owner_slot != slot) {
             ret = -2; /* 属另一屏的分片，忽略 */
-        } else if ((int)g_img_rx_len + len > expected || (int)g_img_rx_len + len > IMG_BUF_LEN) {
+        } else if ((int)g_img_rx_len + len > expected) {
             ret = -1;
         } else {
             memcpy(g_canvas + g_img_rx_len, data, len);
@@ -386,7 +400,6 @@ static int ink_flush_frame(uint8_t slot, int cw, int ch)
 
 static void ink_do_image_end(uint8_t slot, uint32_t gen)
 {
-    (void)gen;
     int cw, ch, expected;
     ink_slot_t *c = &g_slots[slot];
 
@@ -398,6 +411,14 @@ static void ink_do_image_end(uint8_t slot, uint32_t gen)
         LOG_I("image displayed OK slot=%d\r\n", slot);
     } else {
         LOG_E("image display failed slot=%d\r\n", slot);
+    }
+    /* Reclaim the canvas once idle; skip if a newer image has already started. */
+    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
+        if (g_canvas && g_img_gen == gen) {
+            free(g_canvas);
+            g_canvas = NULL;
+        }
+        xSemaphoreGive(g_canvas_mutex);
     }
 }
 

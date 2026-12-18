@@ -384,7 +384,10 @@ void epdDisplay2bppPaged(const char *path) {
     File f = LittleFS.open(path, "r");
     if (!f) {
         Serial.println("[EPD-UC8179] color file missing, BW fallback");
-        epdDisplay(imgBuf);
+        if (ensureImgBuf()) {
+            epdDisplay(imgBuf);
+            releaseImgBuf();
+        }
         return;
     }
 
@@ -452,6 +455,10 @@ bool epdStreamBegin() {
     // doubles as the color plane: streaming/calendar no longer needs a 48KB malloc,
     // which lets them run with HTTPS + BLE + MQTT active at the same time.
     if (!s_streamColor) {
+        if (!ensureImgBuf()) {
+            Serial.println("[EPD-UC8179] no memory for streaming");
+            return false;
+        }
         s_streamColor = imgBuf;
         s_streamColorOwned = false;
     }

@@ -161,7 +161,7 @@ static String otaJsonEscape(const String &s) {
 
 void startOtaWebUI() {
     if (otaWebRunning) return;
-    otaServer.on("/", HTTP_GET, []() { otaServer.send(200, "text/html", OTA_PAGE); });
+    otaServer.on("/", HTTP_GET, []() { otaServer.send_P(200, PSTR("text/html"), OTA_PAGE); });
     otaServer.on("/server", HTTP_GET, []() {
         otaServer.sendHeader("Access-Control-Allow-Origin", "*");
         String json = "{\"server\":\"" + otaJsonEscape(cfgServer) + "\",\"ip\":\"" +

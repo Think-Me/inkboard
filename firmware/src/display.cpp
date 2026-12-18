@@ -128,6 +128,7 @@ const uint8_t* getGlyph(char c) {
 // ── Draw scaled text into imgBuf ────────────────────────────
 
 void drawText(const char *msg, int x, int y, int scale) {
+    if (!imgBuf) return;
     int rowBytes = W / 8;
     int len = strlen(msg);
 
@@ -158,6 +159,7 @@ static int textWidth(int charCount, int scale) {
 }
 
 static void fillRect(int x, int y, int w, int h) {
+    if (!imgBuf) return;
     int rowBytes = W / 8;
     for (int py = y; py < y + h; py++) {
         if (py < 0 || py >= H) continue;
@@ -193,10 +195,15 @@ static bool drawDesignedSetupScreen(const char *apName) {
 
 void showSetupScreen(const char *apName) {
     displayMarkShowsCachedFrame(false);
+    if (!ensureImgBuf()) {
+        Serial.println("[DISPLAY] setup screen skipped: no imgBuf");
+        return;
+    }
 #if defined(HAVE_SETUP_SCREEN)
     if (drawDesignedSetupScreen(apName)) {
         epdDisplay(imgBuf);
         Serial.printf("Setup screen shown: %s\n", apName);
+        releaseImgBuf();
         return;
     }
 #endif
@@ -230,12 +237,17 @@ void showSetupScreen(const char *apName) {
 
     epdDisplay(imgBuf);
     Serial.printf("Setup screen shown: %s\n", apName);
+    releaseImgBuf();
 }
 
 // ── Show diagnostic screen ──────────────────────────────────
 
 void showDiagnostic(const char *line1, const char *line2, const char *line3, const char *line4) {
     displayMarkShowsCachedFrame(false);
+    if (!ensureImgBuf()) {
+        Serial.println("[DISPLAY] diagnostic skipped: no imgBuf");
+        return;
+    }
     memset(imgBuf, 0xFF, IMG_BUF_LEN);
 
     int titleScale = (H < 200) ? 2 : 3;
@@ -266,6 +278,7 @@ void showDiagnostic(const char *line1, const char *line2, const char *line3, con
     }
 
     epdDisplay(imgBuf);
+    releaseImgBuf();
 }
 
 // ── AI chat drawing helpers ───────────────────────────────────
@@ -366,6 +379,7 @@ static int computeMaxWrappedLines(int startY, int endY, int scale) {
 
 void showAiChatStatus(const char *state, const char *detail) {
     displayMarkShowsCachedFrame(false);
+    if (!ensureImgBuf()) return;
     memset(imgBuf, 0xFF, IMG_BUF_LEN);
 
     int titleScale = (H < 200) ? 2 : 4;
@@ -397,6 +411,7 @@ void showAiChatStatus(const char *state, const char *detail) {
     drawWrappedAsciiText(body, marginX, bodyY, contentWidth, bodyScale, maxLines);
 
     epdDisplayFast(imgBuf);
+    releaseImgBuf();
 }
 
 
@@ -442,6 +457,7 @@ static int voiceIconX = -1;
 static int voiceIconY = -1;
 
 void showVoiceIndicator(bool footerCenter) {
+    if (!imgBuf) return;
     int iconW = ROBOT_ICON_W;
     int iconH = ROBOT_ICON_H;
     int padding = 4;
@@ -484,6 +500,7 @@ void showVoiceIndicator(bool footerCenter) {
 }
 
 void hideVoiceIndicator() {
+    if (!imgBuf) return;
     if (voiceIconX < 0 || voiceIconY < 0) return;
 
     int iconW = ROBOT_ICON_W;
@@ -524,6 +541,7 @@ void hideVoiceIndicator() {
 
 void showVoiceChatScreen() {
     displayMarkShowsCachedFrame(false);
+    if (!ensureImgBuf()) return;
     memset(imgBuf, 0xFF, IMG_BUF_LEN);
 
     int scale = (H < 200) ? 2 : 4;
@@ -541,6 +559,7 @@ void showVoiceChatScreen() {
     drawText(label, labelX, labelY, labelScale);
 
     epdDisplayFast(imgBuf);
+    releaseImgBuf();
     Serial.println("[VOICE] chat screen shown");
 }
 
@@ -548,6 +567,7 @@ void showVoiceChatScreen() {
 
 void showError(const char *msg) {
     displayMarkShowsCachedFrame(false);
+    if (!ensureImgBuf()) return;
     memset(imgBuf, 0xFF, IMG_BUF_LEN);
 
     int scale = (H < 200) ? 1 : 2;
@@ -558,6 +578,7 @@ void showError(const char *msg) {
     drawText(msg, startX, startY, scale);
 
     epdDisplay(imgBuf);
+    releaseImgBuf();
     Serial.printf("Error shown: %s\n", msg);
 }
 
@@ -707,6 +728,7 @@ void updateTimeDisplay() {
 // ── Vocab review partial refresh ────────────────────────────
 
 void updateVocabRatingRegion(const uint8_t *oldImage) {
+    if (!imgBuf) return;
     displayMarkShowsCachedFrame(false);
     const int xStart = 0;
     const int xEnd = W;
@@ -753,6 +775,7 @@ void updateVocabRatingRegion(const uint8_t *oldImage) {
 
 void showModePreview(const char *modeName) {
     displayMarkShowsCachedFrame(false);
+    if (!ensureImgBuf()) return;
     memset(imgBuf, 0xFF, IMG_BUF_LEN);
 
     int nameScale = (H < 200) ? 2 : 3;
@@ -770,6 +793,7 @@ void showModePreview(const char *modeName) {
     drawText(loading, loadX, loadY, loadScale);
 
     epdDisplayFast(imgBuf);
+    releaseImgBuf();
     Serial.printf("Mode preview shown: %s\n", modeName);
 }
 
@@ -823,6 +847,13 @@ void smartDisplay(const uint8_t *image) {
         return;
     }
 #endif
+    if (!image) {
+        if (!ensureImgBuf()) {
+            Serial.println("smartDisplay: no image buffer");
+            return;
+        }
+        image = imgBuf;
+    }
     if (refreshCount % FULL_REFRESH_INTERVAL == 0) {
         Serial.printf("smartDisplay: full refresh (cycle %d)\n", refreshCount);
         epdDisplay(image);

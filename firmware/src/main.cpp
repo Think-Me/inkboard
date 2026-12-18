@@ -42,7 +42,27 @@
 #endif
 
 // ── Shared framebuffers (referenced by other modules via extern) ──
+#if defined(LAZY_IMGBUF)
+uint8_t *imgBuf = nullptr;
+bool ensureImgBuf() {
+    if (imgBuf) return true;
+    imgBuf = (uint8_t *)malloc(IMG_BUF_LEN);
+    if (!imgBuf) {
+        Serial.printf("[MEM] imgBuf alloc failed (%d bytes, heap %u)\n",
+                      IMG_BUF_LEN, (unsigned)ESP.getFreeHeap());
+        return false;
+    }
+    return true;
+}
+void releaseImgBuf() {
+    if (imgBuf) {
+        free(imgBuf);
+        imgBuf = nullptr;
+    }
+}
+#else
 uint8_t imgBuf[IMG_BUF_LEN];
+#endif
 #if EPD_BPP >= 2 && !defined(EPD_COLOR_PAGED)
 uint8_t *colorBuf = nullptr;
 bool useColorBuf = false;
@@ -290,6 +310,7 @@ static uint32_t saveFrameCache() {
     if (useColorBuf && g_colorStreamed) return g_streamSum | 1;
     if (useColorBuf && colorBuf) return computeChecksum(colorBuf, COLOR_BUF_LEN);
 #endif
+    if (!imgBuf) return 1;
     return computeChecksum(imgBuf, IMG_BUF_LEN);
 #elif defined(EPD_COLOR_PAGED)
     if (useColorBuf) {
@@ -300,6 +321,7 @@ static uint32_t saveFrameCache() {
         uint32_t sum = colorRawChecksum();
         return sum ? sum : 1;  // 1: unreadable file, never matches a real frame → refresh
     }
+    if (!imgBuf) return 1;
     cacheSave(imgBuf, IMG_BUF_LEN);
     colorCacheClear();
     return computeChecksum(imgBuf, IMG_BUF_LEN);
@@ -338,6 +360,7 @@ static bool loadFrameCache() {
 #if EPD_BPP >= 2 || defined(EPD_COLOR_PAGED)
     useColorBuf = false;
 #endif
+    if (!ensureImgBuf()) return false;
     return cacheLoad(imgBuf, IMG_BUF_LEN);
 }
 
@@ -1700,7 +1723,7 @@ void loop() {
                     displayMarkShowsCachedFrame(false);
                     alertVisible = true;
                     alertShownAt = nowMs;
-                } else {
+                } else if (imgBuf || ensureImgBuf()) {
                     cacheLoad(imgBuf, IMG_BUF_LEN);
                 }
             }
@@ -1916,8 +1939,9 @@ static void handleFailure(const char *reason) {
         const int offlineX = W - offlineWidth - 4;
         const int offlineY = (H * 12 / 100) + 2;
 #if EPD_BPP >= 2 || defined(EPD_COLOR_PAGED)
-        // Can't overlay text on 2bpp color data
-        if (!useColorBuf)
+        if (!useColorBuf && ensureImgBuf())
+#else
+        if (ensureImgBuf())
 #endif
         drawText("OFFLINE", offlineX, offlineY, offlineScale);
         syncNTP();
@@ -2125,6 +2149,7 @@ static void handleLiveMode() {
 
 static bool decodeVoiceBmpToFrameBuffer(const uint8_t *bmpBytes, size_t bmpLen) {
     if (bmpBytes == nullptr || bmpLen < 14) return false;
+    if (!ensureImgBuf()) return false;
     uint32_t pixelOffset = bmpBytes[10]
                          | ((uint32_t)bmpBytes[11] << 8)
                          | ((uint32_t)bmpBytes[12] << 16)
@@ -2465,17 +2490,22 @@ static void triggerImmediateRefresh(bool nextMode, bool keepWiFi, bool partialVo
     ledFeedback("ack");
     uint8_t *previousImage = nullptr;
     if (nextMode) {
-        previousImage = (uint8_t *)malloc(IMG_BUF_LEN);
-        if (previousImage) {
-            memcpy(previousImage, imgBuf, IMG_BUF_LEN);
+        if (imgBuf) {
+            previousImage = (uint8_t *)malloc(IMG_BUF_LEN);
+            if (previousImage) {
+                memcpy(previousImage, imgBuf, IMG_BUF_LEN);
+            }
         }
         showModePreview("NEXT");
     }
     auto restorePreviousImage = [&]() {
         if (nextMode && previousImage) {
-            memcpy(imgBuf, previousImage, IMG_BUF_LEN);
-            Serial.println("[REFRESH] Restoring previous image after failed next-mode refresh");
-            smartDisplay(imgBuf);
+            if (ensureImgBuf()) {
+                memcpy(imgBuf, previousImage, IMG_BUF_LEN);
+                Serial.println("[REFRESH] Restoring previous image after failed next-mode refresh");
+                smartDisplay(imgBuf);
+                releaseImgBuf();
+            }
             displayMarkShowsCachedFrame(true);
         }
     };

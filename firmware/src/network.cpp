@@ -597,6 +597,7 @@ bool fetchFocusAlertBMP() {
             if (stream->available()) { stream->read(); toSkip--; }
         }
 
+        if (!ensureImgBuf()) { http.end(); return false; }
         uint8_t rowBuf[ROW_STRIDE];
         for (int bmpY = 0; bmpY < H; bmpY++) {
             if (!readExact(stream, rowBuf, ROW_STRIDE)) {
@@ -784,7 +785,7 @@ static bool fetchFrame(bool nextMode, bool *isFallback, String *renderedModeIdOu
 
         WiFiClient *stream = http.getStreamPtr();
 
-#if EPD_STREAMS_FRAMES
+#if EPD_STREAMS_FRAMES && !defined(EPD_COLOR_PAGED)
         // Each row goes straight into the panel controller's own memory as it arrives: no
         // frame buffer (HTTPS needs that RAM) and no flash. smartDisplay() then refreshes
         // the panel. A new message board is also written to its offline cache on the way.
@@ -826,6 +827,9 @@ static bool fetchFrame(bool nextMode, bool *isFallback, String *renderedModeIdOu
                 http.end();
                 return false;
             }
+#if LOCAL_CALENDAR && EPD_STREAMS_FRAMES
+            File msg = streamCacheOpen();  // keep the message-board offline copy
+#endif
             uint8_t chunk[512];
             int remaining = COLOR_BUF_LEN;
             unsigned long t0 = millis();
@@ -836,14 +840,24 @@ static bool fetchFrame(bool nextMode, bool *isFallback, String *renderedModeIdOu
                 if (avail == 0) { delay(1); continue; }
                 int toRead = min(remaining, min(avail, (int)sizeof(chunk)));
                 int n = stream->readBytes(chunk, toRead);
-                if (n > 0) { colorFile.write(chunk, n); remaining -= n; }
+                if (n > 0) {
+                    colorFile.write(chunk, n);
+                    remaining -= n;
+#if LOCAL_CALENDAR && EPD_STREAMS_FRAMES
+                    if (msg) msg.write(chunk, n);
+#endif
+                }
             }
             colorFile.close();
+#if LOCAL_CALENDAR && EPD_STREAMS_FRAMES
+            streamCacheClose(msg, streamOk && remaining == 0);
+#endif
             if (!streamOk || remaining > 0) {
                 Serial.printf("Failed to stream 2bpp to flash (%d bytes remaining)\n", remaining);
                 http.end();
                 return false;
             }
+            g_colorStreamed = false;
             useColorBuf = true;
             http.end();
             Serial.printf("2BPP->flash OK  %d bytes\n", COLOR_BUF_LEN);
@@ -902,6 +916,11 @@ static bool fetchFrame(bool nextMode, bool *isFallback, String *renderedModeIdOu
             if (stream->available()) { stream->read(); toSkip--; }
         }
 
+        if (!ensureImgBuf()) {
+            Serial.println("BMP fallback: no imgBuf");
+            http.end();
+            return false;
+        }
         memset(imgBuf, 0xFF, IMG_BUF_LEN);
 
         if (bmpBits <= 1) {
@@ -1257,6 +1276,10 @@ bool fetchVocabReviewPack(uint8_t *ratingParts, size_t partLen, int yStart, int 
             http.end();
             return false;
         }
+        if (!ensureImgBuf()) {
+            http.end();
+            return false;
+        }
         if (!readExact(stream, imgBuf, IMG_BUF_LEN)) {
             http.end();
             return false;
@@ -1592,6 +1615,7 @@ bool fetchVoiceImage(const String &turnId) {
             }
         }
 
+        if (!ensureImgBuf()) { http.end(); return false; }
         uint8_t rowBuf[ROW_STRIDE];
         memset(imgBuf, 0xFF, IMG_BUF_LEN);
         for (int bmpY = 0; bmpY < H; bmpY++) {
@@ -1664,6 +1688,7 @@ bool fetchVoiceIntroImage(int screenW, int screenH) {
             }
         }
 
+        if (!ensureImgBuf()) { http.end(); return false; }
         uint8_t rowBuf[ROW_STRIDE];
         memset(imgBuf, 0xFF, IMG_BUF_LEN);
         for (int bmpY = 0; bmpY < H; bmpY++) {
