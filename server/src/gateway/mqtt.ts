@@ -39,7 +39,16 @@ export function startGatewayMqtt(db: Db): void {
         console.warn(`[gateway] status parse fail ${gwId}: ${e instanceof Error ? e.message : e}`);
       }
     } else if (kind === "resp") {
-      console.log(`[gateway] resp ${gwId}: ${payload.toString().slice(0, 200)}`);
+      let msg: { gw?: string; cmd?: string; ok?: boolean } = {};
+      try { msg = JSON.parse(payload.toString()); } catch { /* not JSON */ }
+      const cmd = String(msg.cmd ?? "");
+      const gw = String(msg.gw ?? gwId);
+      const w = waiters.find((x) => x.gwId === gw && x.cmd === cmd);
+      if (w) w.finish(msg.ok === true);
+      // image chunk acks are frequent: only log non-image / failures
+      if (!cmd.startsWith("img_") || msg.ok !== true) {
+        console.log(`[gateway] resp ${gwId}: ${payload.toString().slice(0, 200)}`);
+      }
     }
   });
 
@@ -85,10 +94,51 @@ export async function publishImage(gwId: string, dev: string, data: Uint8Array, 
 }
 
 const queues = new Map<string, Promise<boolean>>();
-async function stream(gwId: string, dev: string, data: Uint8Array, contentType: string) {
+
+interface AckWaiter { gwId: string; cmd: string; finish: (ok: boolean) => void; }
+const waiters: AckWaiter[] = [];
+
+/** Waits for the gateway's gw/{id}/resp ack for `cmd`. */
+function waitForAck(gwId: string, cmd: string, timeoutMs = 6000): { promise: Promise<boolean>; cancel: () => void } {
+  let waiter!: AckWaiter;
+  let done = false;
+  const promise = new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const i = waiters.indexOf(waiter);
+      if (i >= 0) waiters.splice(i, 1);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    waiter = { gwId, cmd, finish };
+    waiters.push(waiter);
+  });
+  return { promise, cancel: () => waiter.finish(false) };
+}
+
+/** One attempt: send each command and wait for the gateway to acknowledge it. */
+async function sendImageOnce(gwId: string, dev: string, data: Uint8Array, contentType: string): Promise<boolean> {
   for (const cmd of buildImageCommands(dev, data, contentType)) {
-    if (!publishCommand(gwId, cmd)) return false;
-    if (cmd.cmd === "img_c") await new Promise((r) => setTimeout(r, 20)); // gap between chunks
+    const name = String(cmd.cmd ?? "");
+    const ack = waitForAck(gwId, name, name === "img_e" ? 8000 : 6000);
+    if (!publishCommand(gwId, cmd)) { ack.cancel(); return false; }
+    if (!(await ack.promise)) {
+      console.warn(`[gateway] no ack for ${name} on ${gwId} (dev=${dev})`);
+      return false;
+    }
   }
   return true;
+}
+
+async function stream(gwId: string, dev: string, data: Uint8Array, contentType: string) {
+  // Ack-paced streaming: a dropped/stalled MQTT packet aborts the attempt and the whole
+  // image is resent (img_b resets the gateway's canvas), instead of silently producing a
+  // short/corrupt frame.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await sendImageOnce(gwId, dev, data, contentType)) return true;
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+  }
+  return false;
 }
