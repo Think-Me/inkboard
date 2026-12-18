@@ -1,6 +1,7 @@
 // 相册 (the user's photo library; each screen picks its photos in its 内容), 留言 (to
 // any screens) and 设置 (account, users, holidays, test date) pages and their handlers.
 import type { Hono } from "hono";
+import { serverVersion } from "../version.js";
 import { html, raw } from "hono/html";
 import { type Db, type Device, getSetting, setSetting, listDevices, getOwnDevice } from "../db.js";
 import {
@@ -230,7 +231,9 @@ export function libraryRoutes(app: Hono, db: Db, now: () => Date): void {
       <section class="card"><h2>关于</h2><dl class="kv">
         <dt>服务器时间</dt><dd>${new Date().toLocaleString("zh-CN")}</dd>
         <dt>我的屏</dt><dd>${listDevices(db).length} 块</dd>
-        <dt>服务器地址</dt><dd><code>http://${c.req.header("host") ?? "本机IP:8080"}</code><br><span class="muted small">填在墨水屏配网页的服务器地址里</span></dd></dl></section>
+        <dt>服务端版本</dt><dd><code>v${serverVersion().version} · ${serverVersion().commit.slice(0, 7)}</code></dd>
+        <dt>服务器地址</dt><dd><code id="srv-origin">http://${c.req.header("host") ?? "本机IP:8080"}</code><br><span class="muted small">填在墨水屏配网页的服务器地址里</span></dd></dl>
+        <script>document.getElementById("srv-origin").textContent=location.origin;</script></section>
       </div></div>`,
     }));
   });

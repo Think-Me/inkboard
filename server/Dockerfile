@@ -17,6 +17,9 @@ RUN npm run build
 
 FROM ${NODE_IMAGE}
 ARG NPM_REGISTRY=https://registry.npmjs.org
+# Commit hash of this build, shown on 设置 → 关于 (passed by the GitHub Actions workflow).
+ARG GIT_SHA=unknown
+ENV INKBOARD_COMMIT=$GIT_SHA
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=8080 \

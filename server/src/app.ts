@@ -27,6 +27,7 @@ import { authMiddleware, authRoutes } from "./admin/auth.js";
 import { type User, listUsers, createUser } from "./data/users.js";
 import { DEFAULT_MODE, getSettings } from "./data/devices.js";
 import { DEFAULT_SCHEDULE, type Schedule } from "./schedule.js";
+import { serverVersion } from "./version.js";
 
 export interface AppOptions {
   /** Clock, injectable for tests. */
@@ -56,7 +57,10 @@ export function createApp(db: Db, partial: Partial<AppOptions> = {}): Hono {
   startGatewayMqtt(db);
   startTagScheduler(db);
 
-  app.get("/healthz", (c) => c.json({ ok: true }));
+  app.get("/healthz", (c) => {
+    const v = serverVersion();
+    return c.json({ ok: true, version: v.version, commit: v.commit.slice(0, 7) });
+  });
 
   // everything below runs as the logged-in user (see scope.ts)
   const tester: User | undefined = opts.testUser
