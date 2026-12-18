@@ -61,12 +61,20 @@ const battery = (v: number | null) => (v === null || v === undefined ? "—" : `
 const signal = (rssi: number | null) =>
   rssi === null || rssi === undefined ? "—" : rssi >= -55 ? "很好" : rssi >= -67 ? "良好" : rssi >= -75 ? "一般" : "较弱";
 
+function isOffline(d: Device, s: DeviceSettings, now: Date): boolean {
+  if (d.status === "pending") return false;
+  if (d.gateway_id) {
+    return d.last_seen === null || now.getTime() - new Date(d.last_seen).getTime() >= 60_000;
+  }
+  const nw = nextWake(d, s, now);
+  return !nw || now.getTime() - nw.getTime() > 20 * 60_000;
+}
+
 function status(d: Device, s: DeviceSettings, now: Date) {
   if (d.status === "pending") return html`<span class="pill warn">待批准</span>`;
   // BLE tag: "online" = the gateway reported it in the last minute.
   if (d.gateway_id) {
-    const online = d.last_seen !== null && now.getTime() - new Date(d.last_seen).getTime() < 60_000;
-    return online ? html`<span class="pill ok">在线</span>` : html`<span class="pill">离线</span>`;
+    return isOffline(d, s, now) ? html`<span class="pill">离线</span>` : html`<span class="pill ok">在线</span>`;
   }
   const nw = nextWake(d, s, now);
   if (!nw) return html`<span class="pill">未连接</span>`;
@@ -204,7 +212,10 @@ export function deviceRoutes(app: Hono, db: Db, now: () => Date): void {
     return c.html(page(c, {
       title: name, nav: "home",
       body: html`<p class="small" style="margin:0 0 6px"><a href="/" class="muted" style="text-decoration:none">← 概览</a></p>
-      <div class="head"><div><h1>${name}</h1><p class="sub"><code class="mac">${d.mac}</code> · ${d.width ? screenLabel(d) : "未知屏幕"} · ${d.gateway_id ? html`${tagTiming(d, t, nw)} · 最近心跳 ${ago(d.last_seen, t)}` : html`上次刷新 ${ago(d.last_seen, t)}${nw ? html`，下次约 ${hm(nw)}` : ""}`}</p></div>${status(d, s, t)}</div>
+      <div class="head"><div><h1>${name}</h1><p class="sub"><code class="mac">${d.mac}</code> · ${d.width ? screenLabel(d) : "未知屏幕"} · ${d.gateway_id ? html`${tagTiming(d, t, nw)} · 最近心跳 ${ago(d.last_seen, t)}` : html`上次刷新 ${ago(d.last_seen, t)}${nw ? html`，下次约 ${hm(nw)}` : ""}`}</p></div>
+        <div class="row">${status(d, s, t)}
+          ${isOffline(d, s, t) && !d.gateway_id ? html`<form method="post" action="/admin/devices/${d.mac}/delete" onsubmit="return confirm('删除这块离线的屏幕？删除后会从列表移除；如果它重新联网，会显示新的配对码等待重新绑定。')"><button>删除屏幕</button></form>` : ""}
+        </div></div>
       ${tabs}${body.html}`,
       script: body.script,
     }));
