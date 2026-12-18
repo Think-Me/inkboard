@@ -19,10 +19,13 @@ void gateway_start() {
     if (gwRunning) return;
     gwRunning = true;
     LOG_I("gateway start\r\n");
+    Serial.printf("[GW] free heap before start: %u\n", (unsigned)ESP.getFreeHeap());
     ink_protocol_init();
-    ble_central_init();
+    // Start MQTT (small allocs + task) before NimBLE grabs a large heap chunk.
     mqtt_client_start();
-    Serial.printf("[GW] free heap after start: %u\n", (unsigned)ESP.getFreeHeap());
+    Serial.printf("[GW] free heap after mqtt: %u\n", (unsigned)ESP.getFreeHeap());
+    ble_central_init();
+    Serial.printf("[GW] free heap after ble: %u\n", (unsigned)ESP.getFreeHeap());
 }
 
 void gateway_pump() {

@@ -295,5 +295,10 @@ void mqtt_client_start(void) {
         LOG_E("mqtt buffer alloc failed, free heap %u\r\n", (unsigned)ESP.getFreeHeap());
         return;
     }
-    xTaskCreate(mqtt_task, "mqtt", 6144, NULL, 5, NULL);
+    BaseType_t rc = xTaskCreate(mqtt_task, "mqtt", 6144, NULL, 5, NULL);
+    if (rc != pdPASS) {
+        LOG_E("mqtt task create failed, free heap %u\r\n", (unsigned)ESP.getFreeHeap());
+        return;
+    }
+    LOG_I("mqtt task started (heap %u)\r\n", (unsigned)ESP.getFreeHeap());
 }

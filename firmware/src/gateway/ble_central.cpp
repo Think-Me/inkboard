@@ -98,7 +98,13 @@ static void connectTask(void* arg) {
                 NimBLERemoteCharacteristic* cmd = svc ? svc->getCharacteristic(CMD_UUID) : nullptr;
                 if (cmd) {
                     cmdChars[slot] = cmd;
-                    if (cmd->canNotify()) cmd->subscribe(true, notifyCB, false);
+                    if (cmd->canNotify()) {
+                        bool sub = cmd->subscribe(true, notifyCB, true);  // wait for CCCD write ack
+                        LOG_I("subscribe slot=%d: %s\r\n", slot, sub ? "ok" : "failed");
+                    }
+                    // Match the M61 gateway: give the tag time to enable notifications
+                    // before the first HELLO command, otherwise HELLO times out.
+                    vTaskDelay(pdMS_TO_TICKS(200));
                     connecting[slot] = false;
                     LOG_I("connected slot=%d, starting protocol\r\n", slot);
                     ink_protocol_start((uint8_t)slot);

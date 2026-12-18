@@ -1390,11 +1390,11 @@ void setup() {
 #if defined(INK_GATEWAY)
     else if (cfgGatewayMode) {
         // Gateway mode: keep WiFi up and stay awake (USB powered); BLE/MQTT start in loop().
+        // No HTTPS polling in gateway mode — TLS needs more heap than BLE+MQTT leave.
         ctx.liveMode = true;
         clearTemporaryOnlineWindow();
         ctx.lastLivePollAt = 0;
         ctx.lastLiveWiFiRetryAt = 0;
-        postRuntimeMode("active");
         Serial.println("[GW] Gateway mode: keeping WiFi + device awake");
     }
 #endif
@@ -1451,7 +1451,6 @@ void loop() {
             clearTemporaryOnlineWindow();
             ctx.lastLivePollAt = 0;
             ctx.lastLiveWiFiRetryAt = 0;
-            postRuntimeMode("active");
         }
         gateway_start();
     }
@@ -1682,7 +1681,7 @@ void loop() {
         }
     }
 
-    if (WiFi.status() == WL_CONNECTED) {
+    if (WiFi.status() == WL_CONNECTED && !gatewayModeActive()) {
         postHeartbeat();
     }
 
@@ -2015,7 +2014,23 @@ static void handleLiveMode() {
     if (ctx.temporaryOnlineUntil != 0 && alwaysActive) {
         clearTemporaryOnlineWindow();
     }
-    if (temporaryOnlineExpired(now) && !focusListening && !alwaysActive && !gatewayModeActive()) {
+    if (gatewayModeActive()) {
+        // Gateway mode: stay awake and keep WiFi alive, but skip all HTTPS polling —
+        // TLS needs more heap than is left while BLE + MQTT are running.
+        if (WiFi.status() != WL_CONNECTED) {
+            if (now - ctx.lastLiveWiFiRetryAt >= (unsigned long)LIVE_WIFI_RETRY_MS) {
+                ctx.lastLiveWiFiRetryAt = now;
+                ledFeedback("connecting");
+                if (connectWiFi()) {
+                    Serial.println("[LIVE] WiFi connected (gateway mode)");
+                } else {
+                    Serial.println("[LIVE] WiFi reconnect failed");
+                }
+            }
+        }
+        return;
+    }
+    if (temporaryOnlineExpired(now) && !focusListening && !alwaysActive) {
         ctx.liveMode = false;
         clearTemporaryOnlineWindow();
         if (WiFi.status() == WL_CONNECTED) {
