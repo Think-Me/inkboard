@@ -17,6 +17,7 @@ ink_slot_t g_slots[INK_SLOT_MAX];
  * 输出帧分块实时变换直发 BLE，不再需要第二块 30KB 满幅缓冲。 */
 #define IMG_MAX INK_IMG_MAX_BYTES
 static uint8_t *g_canvas = NULL;      /* 画布缓冲区（按需分配） */
+static int      g_canvas_cap = 0;     /* 当前 g_canvas 的已分配字节数 */
 static uint32_t g_img_rx_len = 0;
 static uint8_t  g_img_owner_slot = 0; /* 当前 canvas 属于哪个 slot */
 static SemaphoreHandle_t g_canvas_mutex = NULL; /* 保护 canvas 写入 vs render 读取 */
@@ -34,6 +35,8 @@ typedef struct {
     uint8_t  slot;
     uint8_t  act;
     uint32_t gen;
+    uint8_t *buf;      /* JOB_IMAGE: detached canvas (owned by this job) */
+    uint32_t rx_len;
 } clock_job_t;
 #define JOB_Q_SIZE 8
 static clock_job_t g_job_q[JOB_Q_SIZE];
@@ -47,7 +50,7 @@ extern int wifi_is_ready(void);
 
 static void ink_do_calendar(uint8_t slot);
 static void ink_do_clear(uint8_t slot);
-static void ink_do_image_end(uint8_t slot, uint32_t gen);
+static void ink_do_image_end(uint8_t slot, uint8_t *buf, uint32_t rx_len);
 static void ink_clock_task(void *arg);
 typedef void (*ink_chunk_fill_fn)(void *ctx, uint8_t *dst, uint32_t off, uint32_t len);
 static int ink_transfer_filled_frame(uint8_t slot, uint8_t format, uint32_t total,
@@ -61,6 +64,25 @@ static void job_enqueue(uint8_t slot, job_act_t act, uint32_t gen)
     g_job_q[g_job_head].slot = slot;
     g_job_q[g_job_head].act = (uint8_t)act;
     g_job_q[g_job_head].gen = gen;
+    g_job_q[g_job_head].buf = NULL;
+    g_job_q[g_job_head].rx_len = 0;
+    g_job_head = next;
+    if (g_clock_sem) xSemaphoreGive(g_clock_sem);
+}
+
+static void job_enqueue_image(uint8_t slot, uint32_t gen, uint8_t *buf, uint32_t rx_len)
+{
+    int next = (g_job_head + 1) % JOB_Q_SIZE;
+    if (next == g_job_tail) {
+        if (buf) free(buf);
+        LOG_E("job queue full, dropping image slot=%d\r\n", slot);
+        return;
+    }
+    g_job_q[g_job_head].slot = slot;
+    g_job_q[g_job_head].act = JOB_IMAGE;
+    g_job_q[g_job_head].gen = gen;
+    g_job_q[g_job_head].buf = buf;
+    g_job_q[g_job_head].rx_len = rx_len;
     g_job_head = next;
     if (g_clock_sem) xSemaphoreGive(g_clock_sem);
 }
@@ -312,13 +334,25 @@ void ink_image_begin(uint8_t slot)
 {
     int cw, ch, need;
     ink_slot_t *c = &g_slots[slot];
+    if (slot >= INK_SLOT_MAX) return;
     render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
     need = (cw * ch + 3) / 4;
+    if (need <= 0 || need > IMG_MAX) {
+        LOG_E("image begin slot=%d bad canvas size (%dx%d -> %d bytes)\r\n", slot, c->screen_vw, c->screen_vh, need);
+        g_img_owner_slot = 0xFF;
+        g_img_rx_len = 0;
+        return;
+    }
 
     if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
-        if (!g_canvas || need > IMG_MAX) {
-            if (g_canvas) { free(g_canvas); g_canvas = NULL; }
+        if (g_canvas && g_canvas_cap < need) {
+            free(g_canvas);
+            g_canvas = NULL;
+            g_canvas_cap = 0;
+        }
+        if (!g_canvas) {
             g_canvas = (uint8_t *)malloc(need);  // only the size this tag actually needs
+            g_canvas_cap = g_canvas ? need : 0;
         }
         if (!g_canvas) {
             LOG_E("image canvas alloc failed (%d bytes, free heap %u)\r\n",
@@ -329,6 +363,8 @@ void ink_image_begin(uint8_t slot)
             g_img_owner_slot = slot;
             g_img_rx_len = 0;
             g_img_gen++;
+            LOG_I("image begin slot=%d need=%d cap=%d heap=%u\r\n",
+                  slot, need, g_canvas_cap, (unsigned)ESP.getFreeHeap());
         }
         xSemaphoreGive(g_canvas_mutex);
     }
@@ -343,8 +379,8 @@ int ink_image_append(uint8_t slot, const uint8_t *data, uint16_t len)
     render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
     expected = (cw * ch + 3) / 4;
 
-    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
-        if (!g_canvas || expected > IMG_MAX) {
+    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
+        if (!g_canvas || expected > g_canvas_cap || expected > IMG_MAX) {
             ret = -1;
         } else if (g_img_owner_slot != slot) {
             ret = -2; /* 属另一屏的分片，忽略 */
@@ -363,7 +399,22 @@ int ink_image_append(uint8_t slot, const uint8_t *data, uint16_t len)
 
 void ink_image_end(uint8_t slot)
 {
-    job_enqueue(slot, JOB_IMAGE, g_img_gen);
+    uint8_t *buf = NULL;
+    uint32_t rx_len = 0, gen = 0;
+    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
+        gen = g_img_gen;
+        if (g_img_owner_slot == slot) {
+            buf = g_canvas;
+            rx_len = g_img_rx_len;
+            g_canvas = NULL;
+            g_canvas_cap = 0;
+            g_img_owner_slot = 0xFF;
+            g_img_rx_len = 0;
+        }
+        xSemaphoreGive(g_canvas_mutex);
+    }
+    LOG_I("image end slot=%d rx=%d\r\n", slot, (int)rx_len);
+    job_enqueue_image(slot, gen, buf, rx_len);
 }
 
 /* Fill callback for ink_transfer_filled_frame(): transforms canvas bytes on demand. */
@@ -380,46 +431,34 @@ static void fill_transformed_chunk(void *vctx, uint8_t *dst, uint32_t off, uint3
                            t->transform, off, len);
 }
 
-/* 渲染 + 传输（clock 任务内串行执行）：不分配满幅输出缓冲，边变换边发 BLE。 */
-static int ink_flush_frame(uint8_t slot, int cw, int ch)
+/* 渲染 + 传输（clock 任务内串行执行）：不分配满幅输出缓冲，边变换边发 BLE。
+ * `canvas` 是本 job 独占的画布（已从共享槽摘下），传输期间 mqtt 可继续收下一张图。 */
+static int ink_flush_frame(uint8_t slot, int cw, int ch, const uint8_t *canvas)
 {
     ink_slot_t *c = &g_slots[slot];
     uint32_t total = ((uint32_t)c->screen_w * (uint32_t)c->screen_h + 3) / 4;
-    tfill_ctx_t tf = { g_canvas, cw, ch, c->screen_w, c->screen_h,
+    tfill_ctx_t tf = { canvas, cw, ch, c->screen_w, c->screen_h,
                        c->screen_vw, c->screen_vh, c->screen_vx, c->screen_vy, c->screen_transform };
     if (!tf.src) return -4;
-
-    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(20000)) == pdTRUE) {
-        int rc = ink_transfer_filled_frame(slot, RENDER_FORMAT_INDEXED_2BPP, total,
-                                           fill_transformed_chunk, &tf);
-        xSemaphoreGive(g_canvas_mutex);
-        return rc;
-    }
-    return -4;
+    return ink_transfer_filled_frame(slot, RENDER_FORMAT_INDEXED_2BPP, total,
+                                     fill_transformed_chunk, &tf);
 }
 
-static void ink_do_image_end(uint8_t slot, uint32_t gen)
+static void ink_do_image_end(uint8_t slot, uint8_t *buf, uint32_t rx_len)
 {
     int cw, ch, expected;
     ink_slot_t *c = &g_slots[slot];
 
     render_canvas_size(c->screen_vw, c->screen_vh, c->screen_transform, &cw, &ch);
     expected = (cw * ch + 3) / 4;
-    if ((int)g_img_rx_len != expected) {
-        LOG_E("image size mismatch slot=%d: %d != %d\r\n", slot, (int)g_img_rx_len, expected);
-    } else if (ink_flush_frame(slot, cw, ch) == 0) {
+    if (!buf || (int)rx_len != expected) {
+        LOG_E("image size mismatch slot=%d: %d != %d\r\n", slot, (int)rx_len, expected);
+    } else if (ink_flush_frame(slot, cw, ch, buf) == 0) {
         LOG_I("image displayed OK slot=%d\r\n", slot);
     } else {
         LOG_E("image display failed slot=%d\r\n", slot);
     }
-    /* Reclaim the canvas once idle; skip if a newer image has already started. */
-    if (xSemaphoreTake(g_canvas_mutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        if (g_canvas && g_img_gen == gen) {
-            free(g_canvas);
-            g_canvas = NULL;
-        }
-        xSemaphoreGive(g_canvas_mutex);
-    }
+    if (buf) free(buf);
 }
 
 /* ---------------- 事件驱动 clock 任务（单任务串行刷新） ---------------- */
@@ -441,13 +480,9 @@ static void ink_clock_task(void *arg)
         while (g_job_tail != g_job_head) {
             clock_job_t job = g_job_q[g_job_tail];
             g_job_tail = (g_job_tail + 1) % JOB_Q_SIZE;
-            if (job.act == JOB_IMAGE && job.gen != g_img_gen) {
-                LOG_I("clock: drop stale image job slot=%d\r\n", job.slot);
-                continue;
-            }
             switch (job.act) {
                 case JOB_CLEAR:   ink_do_clear(job.slot); break;
-                case JOB_IMAGE:   ink_do_image_end(job.slot, job.gen); break;
+                case JOB_IMAGE:   ink_do_image_end(job.slot, job.buf, job.rx_len); break;
                 default:          ink_do_calendar(job.slot); break;
             }
         }
