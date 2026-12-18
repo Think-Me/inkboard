@@ -12,7 +12,7 @@ import { getSettings, saveSettings, sanitizeSettings, pinUntil } from "../data/d
 import { asDevice } from "../data/content.js";
 import { panelOf } from "../deviceFrame.js";
 import { page } from "./layout.js";
-import { DEV_ONLY, deviceName, opts, screenChecks, formList, safeBack, withFlash } from "./common.js";
+import { DEV_ONLY, deviceName, layoutSuffix, opts, screenChecks, formList, safeBack, withFlash } from "./common.js";
 
 /** Which family of screen a layout belongs to, shown as a pill on the layout card. */
 const screenTag = (id: string): string => id === "freeform" ? "inktag 2.13 / 4.2 寸" : "InkBoard";
@@ -96,10 +96,10 @@ export function modesRoutes(app: Hono, db: Db, now: () => Date): void {
     }
     const cards = Object.entries(SCREENS).filter(([id]) => dev || !DEV_ONLY.has(id)).map(([id, s]) => {
       const on = devices.filter((d) => getSettings(db, d).playlist.some((i) => i.mode === id));
-      const pick = (checked: (mac: string) => boolean) => devices.length > 1 ? html`<div style="margin-bottom:8px">${screenChecks(db, "mac", checked)}</div>`
+      const pick = (checked: (mac: string) => boolean) => devices.length > 1 ? html`<div style="margin-bottom:8px">${screenChecks(db, "mac", checked, { mode: id })}</div>`
         : html`<input type="hidden" name="mac" value="${devices[0].mac}">`;
       return html`<section class="card" id="${id}">
-        <div class="spread"><h2 style="margin:0">${s.name}</h2><span class="row"><span class="pill" title="适配的屏幕">${screenTag(id)}</span>${upright && !s.portrait ? html`<span class="pill warn">竖版制作中</span>` : ""}${on.length ? html`<span class="pill ok">${on.map((d) => deviceName(db, d)).join("、")}</span>` : ""}</span></div>
+        <div class="spread"><h2 style="margin:0">${s.name}${devices.length === 1 ? layoutSuffix(devices[0], id) : ""}</h2><span class="row"><span class="pill" title="适配的屏幕">${screenTag(id)}</span>${upright && !s.portrait ? html`<span class="pill warn">竖版制作中</span>` : ""}${on.length ? html`<span class="pill ok">${on.map((d) => deviceName(db, d)).join("、")}</span>` : ""}</span></div>
         ${s.description ? html`<p class="muted small" style="margin:2px 0 12px">${s.description}</p>` : ""}
         <a href="/preview/${previewPanel}.png?screen=${id}${oq}" target="_blank" class="screen${upright ? " tall" : ""}" style="display:block"><img class="preview" loading="lazy" src="/preview/${previewPanel}.png?screen=${id}${oq}" alt="${s.name} 预览"></a>
         ${devices.length ? html`<details style="margin-top:12px"><summary>加入屏幕的播放列表</summary>

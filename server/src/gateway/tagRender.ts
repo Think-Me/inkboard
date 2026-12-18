@@ -30,10 +30,24 @@ export function savedDesign(db: Db, d: Device): CanvasDef | undefined {
   try { return raw ? JSON.parse(raw) : undefined; } catch { return undefined; }
 }
 
+/** Shared by the layout picker and the renderer. An absent route draws the unsupported notice. */
+export function tagLayout(panel: Panel, mode: string) {
+  if (mode === "freeform") return "freeform";
+  if (panel.width >= 400) return "full";
+  switch (mode) {
+    case "todo": case "messages": case "photo": return mode;
+    case "calendar": case "datecard": case "clock": case "weather": {
+      const kind = mode === "weather" ? "weather-paper" : mode === "datecard" ? "weather-date-card" : mode + "-native";
+      return PRESET_TEMPLATES.find(p => p.id === kind + "-2.13");
+    }
+  }
+}
+
 /** A 2bpp frame drawn for the physical tag. */
 export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: string, now = new Date()): Promise<Uint8Array> {
   const w = panel.width, h = panel.height;
-  if (mode === "freeform") {
+  const layout = tagLayout(panel, mode);
+  if (layout === "freeform") {
     return asDevice(d.mac, async () => {
       const def = savedDesign(db, d);
       if (!def?.items?.length) return renderCanvas(note("还没设计画布", w, h), panel);
@@ -44,7 +58,7 @@ export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: stri
   }
   // 4.2" (400×300) is as capable as an inkboard screen: use the full layout (icons,
   // Chinese labels, forecast, humidity curve) via the same pipeline as canvasFor().
-  if (w >= 400) {
+  if (layout === "full") {
     return asDevice(d.mac, async () => {
       const settings = getSettings(db, d);
       const extra = await prepareScreen(db, mode, now);
@@ -53,12 +67,10 @@ export async function renderTagFrame(db: Db, d: Device, panel: Panel, mode: stri
     });
   }
   // 2.13" (250×122): compact gateway canvas rendering (full layouts overflow on it).
-  if (["calendar", "datecard", "clock", "weather"].includes(mode)) {
-    const kind = mode === "weather" ? "weather-paper" : mode === "datecard" ? "weather-date-card" : mode + "-native";
-    const preset = PRESET_TEMPLATES.find(p => p.id === kind + "-2.13")!;
-    return asDevice(d.mac, async () => renderCanvas(await prepareCanvas(db, preset.canvas, d, now), panel));
+  if (typeof layout === "object") {
+    return asDevice(d.mac, async () => renderCanvas(await prepareCanvas(db, layout.canvas, d, now), panel));
   }
-  switch (mode) {
+  switch (layout) {
     case "todo": {
       const cfg = asDevice(d.mac, () => getModeConfig(db, "todo", SCREENS.todo.config!));
       const rows = parseTodo(cfg.list).flatMap((g) => g.items.map((it) => ({ text: it.text, done: it.done })));

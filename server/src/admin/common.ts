@@ -3,6 +3,8 @@
 import { html, raw } from "hono/html";
 import { type Db, type Device, listDevices } from "../db.js";
 import { SCREENS } from "../frames.js";
+import { panelOf } from "../deviceFrame.js";
+import { tagLayout } from "../gateway/tagRender.js";
 import { getModeConfig } from "../data/modeConfig.js";
 import { getSettings } from "../data/devices.js";
 import { diagonalOf } from "../panels.js";
@@ -10,6 +12,13 @@ import { diagonalOf } from "../panels.js";
 /** Developer screens, hidden unless asked for. */
 export const DEV_ONLY = new Set(["test", "fontcompare", "bigfont"]);
 export const modeName = (id: string) => id === "calibration" ? "文字校准图" : SCREENS[id]?.name ?? id;
+
+/** The canvas editor targets BLE tags only. The integrated MQTT panel still uses InkBoard layouts. */
+export function layoutSuffix(d: Device, mode: string) {
+  if (!d.gateway_id) return mode === "freeform" ? "(不支持)" : "";
+  const panel = panelOf(d);
+  return panel && !tagLayout(panel, mode) ? "(不支持)" : "";
+}
 
 export const opts = (sel: string, list: [string, string][]) =>
   list.map(([v, l]) => html`<option value="${v}" ${v === sel ? raw("selected") : ""}>${l}</option>`);
@@ -37,10 +46,10 @@ export const macTail = (mac: string) => mac.slice(-5);
  * Checkboxes, one per screen of the user (name="<name>", value = MAC), for choosing
  * several screens at once (messages, sync, adding a layout).
  */
-export function screenChecks(db: Db, name: string, checked: (mac: string) => boolean, o: { except?: string; onchange?: string } = {}) {
+export function screenChecks(db: Db, name: string, checked: (mac: string) => boolean, o: { except?: string; onchange?: string; mode?: string } = {}) {
   const devices = listDevices(db).filter((d) => d.mac !== o.except);
   return html`<span class="row" style="gap:6px 14px">${devices.map((d) => html`<label class="check small"><input type="checkbox" name="${name}" value="${d.mac}"
-    ${checked(d.mac) ? raw("checked") : ""} ${o.onchange ? raw(`onchange="${o.onchange}"`) : ""}> ${deviceName(db, d)} <span class="muted">${macTail(d.mac)}</span></label>`)}</span>`;
+    ${checked(d.mac) ? raw("checked") : ""} ${o.onchange ? raw(`onchange="${o.onchange}"`) : ""}> ${deviceName(db, d)}${o.mode ? layoutSuffix(d, o.mode) : ""} <span class="muted">${macTail(d.mac)}</span></label>`)}</span>`;
 }
 
 /** All values of a (possibly repeated) form field. */

@@ -30,7 +30,7 @@ import { ORIENTATIONS, isPortrait, screenLabel } from "../panels.js";
 const tall = (s: DeviceSettings) => (isPortrait(s.orientation) ? " tall" : "");
 import { page, ago, hm, icon } from "./layout.js";
 import { userOf } from "./auth.js";
-import { DEV_ONLY, modeName, opts, deviceName, macTail, screenChecks, formList, modeForm, safeBack, withFlash } from "./common.js";
+import { DEV_ONLY, modeName, layoutSuffix, opts, deviceName, macTail, screenChecks, formList, modeForm, safeBack, withFlash } from "./common.js";
 
 export { deviceName };
 
@@ -38,7 +38,6 @@ const ROTATE: [string, string][] = [["refresh", "每次刷新"], ["15", "每 15 
   ["120", "每 2 小时"], ["180", "每 3 小时"], ["360", "每 6 小时"], ["720", "每 12 小时"], ["1440", "每天"]];
 const ORDER: [string, string][] = [["sequence", "顺序轮播"], ["random", "随机轮播"], ["single", "只显示第一个"]];
 const DAYS: [string, string][] = [["all", "每天"], ["workday", "工作日"], ["weekend", "周末"]];
-const modeList = () => Object.entries(SCREENS).filter(([id]) => !DEV_ONLY.has(id));
 /** Layouts with content to set (and to sync). */
 const hasContent = (mode: string) => !!SCREENS[mode]?.config || mode === "weather" || mode === "datecard" || mode === "dashboard";
 
@@ -361,7 +360,10 @@ type Tab = { html: ReturnType<typeof html>; script?: string };
 
 function playTab(db: Db, d: Device, s: DeviceSettings, hasPanel: boolean): Tab {
   const localGateway = knownPanel(db,d.mac);
-  const modeOpts = (sel: string) => opts(sel, modeList().map(([id, sc]) => [id, sc.name]));
+  const layouts: [string, string][] = Object.entries(SCREENS)
+    .filter(([id]) => !DEV_ONLY.has(id))
+    .map(([id, sc]) => [id, sc.name + layoutSuffix(d, id)]);
+  const modeOpts = (sel: string) => opts(sel, layouts);
   // one card per layout: number, layout, move/delete; the time window and days fold away under a summary
   const when = (i: PlaylistItem) => `${i.from || i.to ? `${i.from || "00:00"}–${i.to || "24:00"}` : "全天"} · ${DAYS.find(([k]) => k === (i.days ?? "all"))![1]}`;
   const row = (i: PlaylistItem) => html`<div class="pl-item">

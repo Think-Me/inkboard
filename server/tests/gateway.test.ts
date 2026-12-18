@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { createApp } from "../src/app.js";
-import { getDevice, openDb, rawSetting, registerDevice, setDeviceOwner } from "../src/db.js";
+import { getDevice, openDb, rawSetting, registerDevice, setDeviceOwner, touchDevice } from "../src/db.js";
 import { createUser } from "../src/data/users.js";
 import { getSettings, saveSettings } from "../src/data/devices.js";
 import { runAs, currentUser, currentDevice } from "../src/scope.js";
@@ -266,6 +266,44 @@ test("BLE overview and device page separate heartbeat, last publish and next sen
   })});
   assert.equal(res.status,302);
   assert.equal(getSettings(db,getDevice(db,a)!).tagPacking,"legacy");
+  db.close();
+});
+
+test("layout pickers mark unsupported modes per device without changing selected values", async () => {
+  const { db, admin, a, b } = setup();
+  const main = registerDevice(db, "EF:56");
+  setDeviceOwner(db, main.mac, admin.id);
+  touchDevice(db, main.mac, { panel: "bwr75", width: 800, height: 480, colors: 3 });
+  const app = createApp(db, { testUser: true, now: () => fixed });
+  saveSettings(db, a, { ...getSettings(db, getDevice(db, a)!), playlist: [{ mode: "timetable" }], pin: { mode: "poetry" } });
+  const pickers = async (mac: string) => {
+    const body = await (await app.request("/devices/" + mac)).text();
+    return [...body.matchAll(/<select name="mode"[^>]*>([\s\S]*?)<\/select>/g)].map(m => m[1]);
+  };
+  const small = await pickers(a);
+  assert.equal(small.length, 3); // temporary/immediate, saved playlist row, new row template
+  assert.match(small[0], /value="poetry" selected>古诗词\(不支持\)/);
+  assert.match(small[1], /value="timetable" selected>课程表\(不支持\)/);
+  for (const options of small) {
+    assert.match(options, /课程表\(不支持\)/);
+    assert.doesNotMatch(options, /disabled/);
+    const supported = [...options.matchAll(/<option value="(\w+)"[^>]*>([^<]*)<\/option>/g)]
+      .filter(m => !m[2].endsWith("(不支持)")).map(m => m[1]).sort();
+    assert.deepEqual(supported, ["calendar", "datecard", "freeform", "messages", "photo", "todo", "weather"]);
+  }
+  const large = await pickers(b);
+  assert.ok(large.length >= 3);
+  for (const options of large) assert.doesNotMatch(options, /\(不支持\)/);
+  const board = await pickers(main.mac);
+  assert.ok(board.length >= 3);
+  for (const options of board) {
+    assert.match(options, /自由排版\(不支持\)/);
+    assert.match(options, />课程表<\/option>/);
+  }
+  const library = await (await app.request("/modes")).text();
+  const card = library.split('id="timetable"')[1].split("</section>")[0];
+  assert.equal(card.match(/A\(不支持\)/g)?.length, 2); // add and temporary display
+  assert.doesNotMatch(card, /B\(不支持\)/);
   db.close();
 });
 
