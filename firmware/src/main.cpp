@@ -1264,8 +1264,9 @@ void setup() {
 
 #if defined(INK_GATEWAY)
     if (cfgGatewayMode) {
+        // Started from loop() after the first display refresh so the HTTPS frame
+        // fetch doesn't compete with the BLE + MQTT stacks for heap.
         Serial.println("[GW] Gateway mode enabled (USB power recommended)");
-        gateway_start();
     }
 #endif
 
@@ -1373,7 +1374,19 @@ void setup() {
     } else if (buttonTemporaryOnline) {
         extendTemporaryOnlineWindow("button wakeup");
         postRuntimeMode("active");
-    } else {
+    }
+#if defined(INK_GATEWAY)
+    else if (cfgGatewayMode) {
+        // Gateway mode: keep WiFi up and stay awake (USB powered); BLE/MQTT start in loop().
+        ctx.liveMode = true;
+        clearTemporaryOnlineWindow();
+        ctx.lastLivePollAt = 0;
+        ctx.lastLiveWiFiRetryAt = 0;
+        postRuntimeMode("active");
+        Serial.println("[GW] Gateway mode: keeping WiFi + device awake");
+    }
+#endif
+    else {
         clearTemporaryOnlineWindow();
         postRuntimeMode("interval");
         if (focusListening) {
@@ -1416,6 +1429,20 @@ void loop() {
     handleOtaWebUI();  // :8080 STA firmware upload — poll every loop
 #endif
 #if defined(INK_GATEWAY)
+    static bool gatewayStarted = false;
+    if (cfgGatewayMode && !gatewayStarted) {
+        gatewayStarted = true;
+        if (!ctx.liveMode) {
+            // failure path returned early from setup() (e.g. WiFi was turned off):
+            // keep WiFi connected and let handleLiveMode() reconnect it.
+            ctx.liveMode = true;
+            clearTemporaryOnlineWindow();
+            ctx.lastLivePollAt = 0;
+            ctx.lastLiveWiFiRetryAt = 0;
+            postRuntimeMode("active");
+        }
+        gateway_start();
+    }
     gateway_pump();    // BLE duty-cycle scan + reconnect cleanup
 #endif
     if (ctx.state == DeviceState::PORTAL) {

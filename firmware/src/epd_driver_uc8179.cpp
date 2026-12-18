@@ -445,12 +445,15 @@ void epdDisplay2bppPaged(const char *path) {
 // bytes are kept in RAM (W*H/8) and sent as DTM2 at the end (pass 2), then refresh.
 
 static uint8_t *s_streamColor = nullptr;
+static bool s_streamColorOwned = false;
 
 bool epdStreamBegin() {
-    if (!s_streamColor) s_streamColor = (uint8_t *)malloc(IMG_BUF_LEN);
+    // IMG_BUF_LEN == W*H/8 for this panel, so the 48KB static framebuffer (imgBuf)
+    // doubles as the color plane: streaming/calendar no longer needs a 48KB malloc,
+    // which lets them run with HTTPS + BLE + MQTT active at the same time.
     if (!s_streamColor) {
-        Serial.println("[EPD-UC8179] no memory for streaming");
-        return false;
+        s_streamColor = imgBuf;
+        s_streamColorOwned = false;
     }
     uc8179InitController();
     epdSendCommand(0x10);  // DTM1: black plane, rows follow
@@ -486,8 +489,9 @@ void epdStreamEnd() {
 }
 
 void epdStreamAbort() {
-    free(s_streamColor);
+    if (s_streamColor && s_streamColorOwned) free(s_streamColor);
     s_streamColor = nullptr;
+    s_streamColorOwned = false;
 }
 
 // ── Stubs ────────────────────────────────────────────────────────────
