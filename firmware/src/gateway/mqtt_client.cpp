@@ -155,10 +155,18 @@ static void handle_command(const char* msg, int len) {
             strncpy(g_slots[slot].content, "image", sizeof(g_slots[slot].content) - 1);
         mqtt_publish_resp("img_b", 1);
     } else if (strcmp(cmd, "img_c") == 0) {
+        int ok = 0;
         if (g_img_b64 && g_img_raw && json_str(buf, "data", g_img_b64, MQTT_B64_MAX) == 0) {
             int n = b64_decode(g_img_b64, g_img_raw, MQTT_RAW_MAX);
-            if (n > 0) ink_image_append(slot, g_img_raw, (uint16_t)n);
+            if (n > 0) {
+                int rc = ink_image_append(slot, g_img_raw, (uint16_t)n);
+                if (rc == 0) ok = 1;
+                else LOG_E("img_c append fail slot=%d rc=%d n=%d\r\n", slot, rc, n);
+            }
+        } else {
+            LOG_E("img_c bad payload\r\n");
         }
+        mqtt_publish_resp("img_c", ok);  // ack each chunk (server waits)
     } else if (strcmp(cmd, "img_e") == 0) {
         ink_image_end(slot);
         mqtt_publish_resp("img_e", 1);
@@ -240,14 +248,14 @@ static void pump_incoming() {
     if (!s_body) return;
     while (mqttTcp.connected()) {
         if (mqttTcp.available() < 1) return;  // wait for the next packet start
-        int first = mqtt_read_byte(3000);
+        int first = mqtt_read_byte(5000);
         if (first < 0) { mqtt_abort_stream("header timeout"); return; }
         uint8_t type = (uint8_t)first & 0xF0;
 
         uint32_t rem = 0, mult = 1;
         bool ok = false;
         for (int i = 0; i < 4; i++) {
-            int db = mqtt_read_byte(3000);
+            int db = mqtt_read_byte(5000);
             if (db < 0) { mqtt_abort_stream("length timeout"); return; }
             rem += (uint32_t)(db & 0x7F) * mult;
             mult *= 128;
@@ -256,13 +264,13 @@ static void pump_incoming() {
         if (!ok) { mqtt_abort_stream("bad length"); return; }
         if (rem > MQTT_BODY_MAX) {  // unexpected; drain safely
             for (uint32_t i = 0; i < rem; i++) {
-                if (mqtt_read_byte(3000) < 0) { mqtt_abort_stream("drain timeout"); return; }
+                if (mqtt_read_byte(5000) < 0) { mqtt_abort_stream("drain timeout"); return; }
             }
             continue;
         }
         uint32_t got = 0;
         while (got < rem) {
-            int b = mqtt_read_byte(3000);
+            int b = mqtt_read_byte(5000);
             if (b < 0) {
                 LOG_E("mqtt body timeout got %u/%u\r\n", (unsigned)got, (unsigned)rem);
                 mqtt_abort_stream("body incomplete");

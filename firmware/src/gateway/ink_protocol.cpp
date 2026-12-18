@@ -51,6 +51,7 @@ typedef struct {
 static clock_job_t g_job_q[JOB_Q_SIZE];
 static volatile int g_job_head = 0, g_job_tail = 0;
 static volatile uint32_t g_img_gen = 0;  /* 图像代数，丢弃过期 IMAGE job */
+static volatile uint32_t g_slot_img_gen[INK_SLOT_MAX] = {0, 0}; /* latest image gen per slot */
 
 /* NTP 同步只做一次（第一块屏连接时） */
 static uint8_t g_ntp_done = 0;
@@ -367,25 +368,37 @@ void ink_image_begin(uint8_t slot)
         g_img_owner_slot = 0xFF;
         g_img_rx_len = 0;
 
-        if (g_canvas && g_canvas_cap < need) {
+        bool started = false;
+        const bool prefer_file = (need > 16384);  // 4.2" (30KB): always use the flash file
+
+        if (!prefer_file) {
+            if (g_canvas && g_canvas_cap < need) {
+                free(g_canvas);
+                g_canvas = NULL;
+                g_canvas_cap = 0;
+            }
+            if (!g_canvas) {
+                g_canvas = (uint8_t *)malloc(need);
+                g_canvas_cap = g_canvas ? need : 0;
+            }
+            if (g_canvas) {
+                g_img_is_file = false;
+                started = true;
+                LOG_I("image begin slot=%d need=%d ram cap=%d heap=%u\r\n",
+                      slot, need, g_canvas_cap, (unsigned)ESP.getFreeHeap());
+            }
+        } else if (g_canvas) {
+            // a previous small image was left unfinished; free it before switching to file
             free(g_canvas);
             g_canvas = NULL;
             g_canvas_cap = 0;
         }
-        if (!g_canvas) {
-            g_canvas = (uint8_t *)malloc(need);  // only the size this tag actually needs
-            g_canvas_cap = g_canvas ? need : 0;
-        }
-        if (g_canvas) {
-            g_img_is_file = false;
-            g_img_owner_slot = slot;
-            g_img_gen++;
-            LOG_I("image begin slot=%d need=%d ram cap=%d heap=%u\r\n",
-                  slot, need, g_canvas_cap, (unsigned)ESP.getFreeHeap());
-        } else {
-            // Heap is too fragmented for a contiguous block: use a LittleFS temp file.
-            LOG_E("image canvas malloc failed (%d bytes, free heap %u, max block %u) -> flash file\r\n",
-                  need, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+
+        if (!started) {
+            if (!prefer_file) {
+                LOG_E("image canvas malloc failed (%d bytes, free heap %u, max block %u) -> flash file\r\n",
+                      need, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+            }
             int id = -1;
             for (int i = 0; i < 2; i++) if (!g_file_busy[i]) { id = i; break; }
             if (id < 0) {
@@ -398,11 +411,21 @@ void ink_image_begin(uint8_t slot)
                     g_file_busy[id] = true;
                     g_img_file_id = id;
                     g_img_is_file = true;
-                    g_img_owner_slot = slot;
-                    g_img_gen++;
-                    LOG_I("image begin slot=%d need=%d flash file %d\r\n", slot, need, id);
+                    started = true;
+                    LOG_I("image begin slot=%d need=%d flash file %d heap=%u\r\n",
+                          slot, need, id, (unsigned)ESP.getFreeHeap());
                 }
             }
+        }
+
+        if (started) {
+            g_img_owner_slot = slot;
+            g_img_gen++;
+            g_slot_img_gen[slot] = g_img_gen;
+        } else {
+            g_img_is_file = false;
+            g_img_owner_slot = 0xFF;
+            g_img_rx_len = 0;
         }
         xSemaphoreGive(g_canvas_mutex);
     }
@@ -637,6 +660,13 @@ static void ink_clock_task(void *arg)
         while (g_job_tail != g_job_head) {
             clock_job_t job = g_job_q[g_job_tail];
             g_job_tail = (g_job_tail + 1) % JOB_Q_SIZE;
+            // A newer image for the same tag supersedes queued older ones: drop them.
+            if (job.act == JOB_IMAGE && job.gen != g_slot_img_gen[job.slot]) {
+                LOG_I("clock: drop superseded image slot=%d\r\n", job.slot);
+                if (job.buf) free(job.buf);
+                if (job.file_id >= 0) g_file_busy[job.file_id] = false;
+                continue;
+            }
             switch (job.act) {
                 case JOB_CLEAR:   ink_do_clear(job.slot); break;
                 case JOB_IMAGE:   ink_do_image_end(job.slot, job.buf, job.file_id, job.rx_len); break;
