@@ -1,6 +1,12 @@
 # macOS
 .DS_Store
 
+# credentials / local config — never commit (real MQTT account + password)
+.env
+.env.*
+*.env
+firmware/src/gateway/mqtt_local.h
+
 # server
 server/node_modules/
 server/dist/

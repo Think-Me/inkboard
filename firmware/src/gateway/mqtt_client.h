@@ -5,22 +5,28 @@
 extern "C" {
 #endif
 
-// Defaults — override at build time with -DMQTT_GW_ID="..." etc. if needed.
-// These match the existing inkboard gateway broker / server.
+// 真实凭据不入库。两种方式覆盖默认值（任选其一）：
+//   1) 本地文件 mqtt_local.h（已 gitignore）——推荐，一次配置后每次编译自动生效；
+//   2) 编译期 -DMQTT_USER='"..."' 等 build flag。
+#if defined(__has_include)
+#  if __has_include("mqtt_local.h")
+#    include "mqtt_local.h"
+#  endif
+#endif
 #ifndef MQTT_HOST
-#define MQTT_HOST  "hp.eber.vip"
+#define MQTT_HOST  "YOUR_MQTT_HOST"
 #endif
 #ifndef MQTT_PORT
-#define MQTT_PORT  20083
+#define MQTT_PORT  1883
 #endif
 #ifndef MQTT_GW_ID
 #define MQTT_GW_ID "gw001"
 #endif
 #ifndef MQTT_USER
-#define MQTT_USER  "smalltv"
+#define MQTT_USER  "YOUR_MQTT_USER"
 #endif
 #ifndef MQTT_PASS
-#define MQTT_PASS  "Lsz123456"
+#define MQTT_PASS  "YOUR_MQTT_PASSWORD"
 #endif
 
 #define MQTT_TOPIC_CMD     "gw/" MQTT_GW_ID "/cmd"
