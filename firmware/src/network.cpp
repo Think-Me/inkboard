@@ -114,10 +114,6 @@ bool connectWiFi() {
         }
     }
 
-#if defined(INK_GATEWAY)
-    if (cfgGatewayMode) WiFi.setSleep(false);  // gateway: keep radio awake for BLE+MQTT
-#endif
-
     if (!ensureDeviceToken()) return false;
     if (cfgPendingPairCode.length() > 0) {
         String mac = WiFi.macAddress();
