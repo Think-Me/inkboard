@@ -11,6 +11,9 @@
 // Independent STA web server on 8080 so the existing captive portal (80) is untouched.
 static WebServer otaServer(8080);
 static bool otaWebRunning = false;
+#if defined(INK_GATEWAY)
+static unsigned long otaRestartAt = 0;
+#endif
 
 // Upload state (reported by /ota_status).
 static volatile size_t otaGot = 0;
@@ -43,7 +46,29 @@ button:disabled{background:#999}.bar{height:12px;background:#eee;border-radius:6
   <p><button id="sb" onclick="saveServer()">保存服务器地址</button></p>
   <p class="muted" id="smsg"></p>
 </div>
+<div class="card" id="gwCard" style="display:none">
+  <h2 style="font-size:1rem;margin:0 0 .5rem">蓝牙网关模式</h2>
+  <p class="muted" style="margin:.2rem 0 .6rem">开启后本设备常驻扫描蓝牙价签并连接 MQTT，不休眠——需插 USB 常电，电池供电不适用。关闭则恢复普通刷屏深睡。</p>
+  <p><label><input type="checkbox" id="gwOn" onchange="setGw()"> 启用网关模式</label></p>
+  <p class="muted" id="gwMsg"></p>
+</div>
 <script>
+function loadGw(){
+  fetch('/gw_mode').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+    document.getElementById('gwCard').style.display='block';
+    document.getElementById('gwOn').checked=!!d.on;
+    document.getElementById('gwMsg').textContent=d.on?'当前：网关模式（常驻）':'当前：普通显示模式';
+  }).catch(function(){});
+}
+function setGw(){
+  var on=document.getElementById('gwOn').checked?'1':'0';
+  var m=document.getElementById('gwMsg');m.textContent='保存中…';
+  fetch('/gw_mode',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'on='+on})
+    .then(function(r){return r.json()}).then(function(d){
+      if(d.ok){m.textContent='已保存，设备即将重启…'}else{m.textContent='保存失败'}
+    }).catch(function(){m.textContent='请求出错'});
+}
+loadGw();
 function loadServer(){
   fetch('/server').then(function(r){return r.json()}).then(function(d){
     document.getElementById('srv').value=d.server||'';
@@ -141,6 +166,22 @@ void startOtaWebUI() {
         otaServer.sendHeader("Access-Control-Allow-Origin", "*");
         otaServer.send(200, "application/json", otaStatusJson());
     });
+#if defined(INK_GATEWAY)
+    otaServer.on("/gw_mode", HTTP_GET, []() {
+        otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+        otaServer.send(200, "application/json",
+                       String("{\"on\":") + (cfgGatewayMode ? "true" : "false") + "}");
+    });
+    otaServer.on("/gw_mode", HTTP_POST, []() {
+        otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+        bool on = otaServer.arg("on") == "1";
+        saveGatewayMode(on);
+        otaServer.send(200, "application/json",
+                       String("{\"ok\":true,\"on\":") + (on ? "true" : "false") + "}");
+        otaRestartAt = millis() + 1500;
+        Serial.printf("[OTA-WEB] Gateway mode %s, restarting...\n", on ? "ON" : "OFF");
+    });
+#endif
     // Upload handler: stream chunks straight into the inactive OTA partition.
     // In this Arduino-ESP32 version on(uri,method,fn,ufn) both handlers are
     // void(void); upload state comes from otaServer.upload() (HTTPUpload&).
@@ -197,6 +238,15 @@ void startOtaWebUI() {
 
 void handleOtaWebUI() {
     if (otaWebRunning) otaServer.handleClient();
+#if defined(INK_GATEWAY)
+    if (otaRestartAt != 0 && (long)(millis() - otaRestartAt) >= 0) {
+        otaRestartAt = 0;
+        Serial.println("[OTA-WEB] Restarting to apply gateway mode");
+        Serial.flush();
+        delay(100);
+        ESP.restart();
+    }
+#endif
 }
 
 void stopOtaWebUI() {
